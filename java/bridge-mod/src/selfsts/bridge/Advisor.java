@@ -16,11 +16,14 @@ import com.megacrit.cardcrawl.actions.GameActionManager;
 import com.megacrit.cardcrawl.cards.AbstractCard;
 import com.megacrit.cardcrawl.characters.AbstractPlayer;
 import com.megacrit.cardcrawl.core.CardCrawlGame;
+import com.megacrit.cardcrawl.core.GameCursor;
 import com.megacrit.cardcrawl.core.Settings;
 import com.megacrit.cardcrawl.dungeons.AbstractDungeon;
 import com.megacrit.cardcrawl.helpers.FontHelper;
 import com.megacrit.cardcrawl.helpers.Hitbox;
 import com.megacrit.cardcrawl.helpers.ImageMaster;
+import com.megacrit.cardcrawl.helpers.controller.CInputHelper;
+import com.megacrit.cardcrawl.helpers.input.InputHelper;
 import com.megacrit.cardcrawl.map.MapRoomNode;
 import com.megacrit.cardcrawl.monsters.AbstractMonster;
 import com.megacrit.cardcrawl.potions.AbstractPotion;
@@ -107,12 +110,24 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   public static final String LOG_KEY_PROPERTY = "selfsts.log.key";
   private static int logKey = Input.Keys.L;
   static String logKeyName = "L";
-  static volatile boolean logShown = true;
+  static volatile boolean logShown = !"off".equalsIgnoreCase(System.getProperty("selfsts.log", "on"));
   /** The deck panel's key ({@link DeckPanel}; {@code -Dselfsts.deck.key}, default {@code C}) and whether it is shown. */
   public static final String DECK_KEY_PROPERTY = "selfsts.deck.key";
   private static int deckKey = Input.Keys.C;
   static String deckKeyName = "C";
-  static volatile boolean deckShown = true;
+  static volatile boolean deckShown = !"off".equalsIgnoreCase(System.getProperty("selfsts.deck", "on"));
+  /**
+   * The advisor's own panel ("You play" and the options' list): its key ({@code -Dselfsts.panel.key}, default {@code
+   * O}) and whether it is shown. {@code -Dselfsts.panel=off} starts with it hidden, as {@code -Dselfsts.deck=off} and
+   * {@code -Dselfsts.log=off} do for the deck's and the log's panels; each one's key shows it. Hidden, the marks on the
+   * game's UI stay, and so does the notice that the agent lost track of the game. (A local addition to the released
+   * mod.)
+   */
+  public static final String PANEL_KEY_PROPERTY = "selfsts.panel.key";
+  public static final String PANEL_PROPERTY = "selfsts.panel";
+  private static int panelKey = Input.Keys.O;
+  static String panelKeyName = "O";
+  static volatile boolean panelShown = !"off".equalsIgnoreCase(System.getProperty(PANEL_PROPERTY, "on"));
   /**
    * The suggestions' key ({@code -Dselfsts.hints.key}, default {@code H}) and whether they are shown ({@code
    * -Dselfsts.hints=off} starts with them hidden): the marks on the game's UI and the panel's lines naming the
@@ -239,6 +254,16 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         hintsKeyName = k.trim();
       } else {
         System.err.println("selfsts advisor: unknown key " + k + ", using H");
+      }
+    }
+    k = System.getProperty(PANEL_KEY_PROPERTY);
+    if (k != null && !k.trim().isEmpty()) {
+      int code = Input.Keys.valueOf(k.trim());
+      if (code > 0) {
+        panelKey = code;
+        panelKeyName = k.trim();
+      } else {
+        System.err.println("selfsts advisor: unknown key " + k + ", using O");
       }
     }
   }
@@ -408,7 +433,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   /**
    * The advisor panel's lines: the mode (this class's own flag, so the key answers at once), then the agent's lines
    * while its payload is of the same mode; once the agent has lost track, its lines alone. Null when no agent feeds
-   * the advisor.
+   * the advisor; empty when the panel is hidden by its key (the lost-track notice is shown all the same).
    */
   static List<HudOverlay.Line> panel() {
     Payload p = latest;
@@ -419,6 +444,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       return p.lines;  // (the key still flips the flag, but nothing plays: the panel must not say autoplay)
     }
     List<HudOverlay.Line> out = new ArrayList<>();
+    if (!panelShown) {
+      return out;
+    }
     HudOverlay.Line title = new HudOverlay.Line();
     title.texts.add(autoplay ? "Autoplay" : "You play");
     title.colors.add(autoplay ? "title" : "adv");
@@ -428,6 +456,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       title.texts.add("   " + hintsKeyName + (hintsShown ? ": hide hints" : ": show hints"));
       title.colors.add("dim");
     }
+    title.texts.add("   " + panelKeyName + ": hide this");
+    title.colors.add("dim");
     out.add(title);
     if (p.lines != null && p.auto == autoplay && (autoplay || hintsShown)) {
       out.addAll(p.lines);
@@ -458,9 +488,39 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     return m;
   }
 
+  /** Whether the game's start in controller mode was undone (once a launch). */
+  private static boolean mouseFirst;
+
+  /**
+   * The game starts in controller mode whenever a controller is plugged in (CInputHelper.initializeIfAble: Steam's
+   * virtual pads count), and leaves it at the first mouse click. In that mode the cursor is hidden and a room puts
+   * the pointer back on an event's option whenever none is hovered. A run here starts by itself, so the first click
+   * a human makes is at Neow: until it, no cursor, and the option's highlight going off and on with every move of the
+   * mouse. Once, when the game has set its controllers up, the mode is left the way the game's own first click leaves
+   * it (InputHelper.leaveControllerMode); a controller's button, stick or d-pad enters it again, as in the game.
+   */
+  private static void mouseFirst() {
+    if (mouseFirst || CInputHelper.listener == null) {  // (the listener is made as the controllers are set up)
+      return;
+    }
+    mouseFirst = true;
+    if (!Settings.isControllerMode) {
+      return;
+    }
+    try {
+      java.lang.reflect.Method leave = InputHelper.class.getDeclaredMethod("leaveControllerMode");
+      leave.setAccessible(true);
+      leave.invoke(null);
+    } catch (ReflectiveOperationException | RuntimeException e) {  // (another build of the game: the mode's two flags)
+      Settings.isControllerMode = false;
+      GameCursor.hidden = false;
+    }
+  }
+
   /** The hotkey, and this frame's marks (resolved here, drawn by {@link #cardGlow} and {@link #render}). */
   @Override
   public void receivePostUpdate() {
+    mouseFirst();
     spots.clear();
     cardSpots.clear();
     if (broken) {
@@ -480,6 +540,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       }
       if (inRun && live() && Gdx.input.isKeyJustPressed(hintsKey)) {
         hintsShown = !hintsShown;
+      }
+      if (inRun && live() && Gdx.input.isKeyJustPressed(panelKey)) {
+        panelShown = !panelShown;
       }
       Payload p = latest;
       if (!inRun || p == null || !live() || p.marks.isEmpty() || p.auto || autoplay || !hintsShown) {

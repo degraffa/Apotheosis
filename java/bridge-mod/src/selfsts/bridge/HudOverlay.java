@@ -2,6 +2,7 @@ package selfsts.bridge;
 
 import basemod.BaseMod;
 import basemod.interfaces.RenderSubscriber;
+import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.graphics.Color;
 import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
@@ -22,6 +23,7 @@ import com.megacrit.cardcrawl.events.AbstractImageEvent;
 import com.megacrit.cardcrawl.helpers.FontHelper;
 import com.megacrit.cardcrawl.helpers.Hitbox;
 import com.megacrit.cardcrawl.helpers.ImageMaster;
+import com.megacrit.cardcrawl.helpers.input.InputHelper;
 import com.megacrit.cardcrawl.monsters.AbstractMonster;
 import com.megacrit.cardcrawl.rooms.AbstractRoom;
 import java.net.DatagramPacket;
@@ -548,7 +550,7 @@ public class HudOverlay implements RenderSubscriber {
     if (wAge <= HIDE_NANOS) {
       leftAnchor = renderW(sb, wp, wAge > STALE_NANOS, leftAnchor, header, text) - 20.0F * s;
     }
-    if (advLines != null) {
+    if (advLines != null && !advLines.isEmpty()) {  // (empty: hidden by its key)
       renderLines(sb, advLines, false, leftAnchor, header, text, advWidth, now, true);
     }
     float anchor = top;
@@ -1044,6 +1046,26 @@ public class HudOverlay implements RenderSubscriber {
     }
   }
 
+  /**
+   * The win-probability panel's box: its opacity ({@code -Dselfsts.win.opacity}, 0.1 to 1; the release's 0.85, and the
+   * default), and how much of the whole panel is left while the pointer is over it (it eases there: {@link #wFade}).
+   * The panel takes no clicks: what is under it is the game's to click. (A local addition to the released mod.)
+   */
+  public static final String W_OPACITY_PROPERTY = "selfsts.win.opacity";
+  static final float W_OPACITY = wOpacity(System.getProperty(W_OPACITY_PROPERTY));
+  static final float W_UNDER_POINTER = 0.25F;
+  private float wFade = 1.0F;
+
+  /** {@code -Dselfsts.win.opacity}'s value: a number from 0.1 to 1, else the release's 0.85. */
+  public static float wOpacity(String given) {
+    try {
+      float v = given == null ? 0.85F : Float.parseFloat(given.trim());
+      return v >= 0.1F && v <= 1.0F ? v : 0.85F;
+    } catch (NumberFormatException e) {
+      return 0.85F;
+    }
+  }
+
   private static void drawBox(SpriteBatch sb, float x, float y, float w, float h, float edge) {
     sb.draw(ImageMaster.KEYWORD_TOP, x, y + h - edge, w, edge);
     sb.draw(ImageMaster.KEYWORD_BODY, x, y + edge, w, Math.max(0.0F, h - 2.0F * edge));
@@ -1064,14 +1086,18 @@ public class HudOverlay implements RenderSubscriber {
     float right = 24.0F * s + w;
     float top = clearOfIntents(right - w, anchor, w, h, 8.0F * s);
     WPanel.Layout l = wp.layout(right, top, k);
-    float alpha = stale ? 0.45F : 0.85F;
+    // The box at its opacity; the whole panel fades while the pointer is over it, to show what is under it.
+    boolean over = InputHelper.mX >= l.x && InputHelper.mX <= l.x + l.w && InputHelper.mY >= l.y
+        && InputHelper.mY <= l.y + l.h;
+    wFade += ((over ? W_UNDER_POINTER : 1.0F) - wFade) * Math.min(1.0F, Gdx.graphics.getDeltaTime() * 14.0F);
+    float alpha = (stale ? 0.53F : 1.0F) * W_OPACITY * wFade;
     float edge = Math.min(32.0F * s, l.h / 2.0F);
     sb.setColor(0.0F, 0.0F, 0.0F, alpha * 0.5F);
     drawBox(sb, l.x + 9.0F * s, l.y - 14.0F * s, l.w, l.h, edge);
     sb.setColor(1.0F, 1.0F, 1.0F, alpha);
     drawBox(sb, l.x, l.y, l.w, l.h, edge);
 
-    float a = stale ? 0.7F : 1.0F;
+    float a = (stale ? 0.7F : 1.0F) * wFade;
     scratch.set(stale ? DIM : Settings.CREAM_COLOR);
     scratch.a = a;
     String lab = wp.label + " ";
