@@ -465,6 +465,25 @@ def search_line(search: dict) -> str:
             f"{st.get('beta')}, every legal option, {search.get('search_procs')} worker processes)")
 
 
+def desktop_mode() -> tuple[int, int] | None:
+    """The size of the display a full-screen game fills (``--fullscreen``), or None where it is not known: on Linux
+    the primary output's current mode as ``xrandr`` gives it (the first connected output's without a primary)."""
+    import re
+
+    try:
+        out = subprocess.run(["xrandr", "--current"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found = None
+    for line in out.splitlines():
+        m = re.match(r"\S+ connected( primary)? (\d+)x(\d+)\+", line)
+        if m and (found is None or m.group(1)):
+            found = (int(m.group(2)), int(m.group(3)))
+            if m.group(1):
+                break
+    return found
+
+
 def window_spec(value: str):
     """``--window``'s value: ``WxH`` as ``(W, H)`` (a size the bridge runs in: `gamedir.window_ok`), or ``default``
     (the pinned profile's size again)."""
@@ -716,6 +735,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="the game window's size, 16:9 (e.g. 1600x900); it is remembered: later launches keep it, as they "
                          "keep a 16:9 size chosen in the game's own settings; 'default' goes back to the pinned "
                          "profile's 1280x720")
+    ap.add_argument("--fullscreen", action=argparse.BooleanOptionalAction, default=False,
+                    help="run the game in full screen at the display's own size (a local addition; with --window WxH, "
+                         "at that mode). The display must be 16:9. Default off: a window")
     ap.add_argument("--fps", type=int, default=None,
                     help="the game's frame cap (vsync off); 10 matches the engine's tick (default: the profile's 60)")
     ap.add_argument("--summary", action=argparse.BooleanOptionalAction, default=True,
@@ -803,6 +825,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="while you play, end the turn by itself once no card can be played and no potion used (the "
                          "release's behaviour). Default off (a local change): the End Turn button is marked and the "
                          "turn's end is yours to click")
+    ap.add_argument("--auto-pickup", action=argparse.BooleanOptionalAction, default=False,
+                    help="while you play, take a reward screen's gold and potions by itself as the screen opens (the "
+                         "release's behaviour). Default off (a local change): the item is marked and yours to click")
     ap.add_argument("--hud-procs", type=int, default=4,
                     help="worker processes for the HUD's win estimates (default 4, at low priority; lower it if the "
                          "game stutters; 0: no estimates)")
@@ -921,6 +946,8 @@ def main(argv: list[str] | None = None) -> int:
         job["advisor"] = True  # sts_bridge.advisor; left out under --no-advisor, the bridge as before
         if not args.auto_end_turn:
             job["manual_end"] = True  # agent._play's hold_end; left out under --auto-end-turn, the bridge as released
+        if not args.auto_pickup:
+            job["manual_claims"] = True  # agent._play's hold_claims; left out under --auto-pickup, the same
         job["advisor_port"] = port
         job["advisor_style"] = str(root / ADVISOR_STYLE)
     hud_port = port if args.hud and args.mode == "shadow" else None
@@ -952,8 +979,17 @@ def main(argv: list[str] | None = None) -> int:
     agent = agent_command(out / "job.json", agent_python)
     pinned = tuple(int(x) for x in json.loads((root / "data/profile/profile.json").read_text())["display_config"][:2]) \
         if args.window == "default" else None
+    full = None
+    if args.fullscreen:
+        full = args.window if isinstance(args.window, tuple) else desktop_mode()
+        if full is None or not gamedir.window_ok(*full):
+            print("[launch] --fullscreen: " + ("the display's size is not known here (no xrandr)" if full is None else
+                                               f"the display is {full[0]}x{full[1]}, not 16:9")
+                  + ": the game runs in a window (--fullscreen --window WxH names a 16:9 mode of the display)", flush=True)
+            full = None
     sized = gamedir.prepare(game, files, agent, check_jar=args.check_jar, fps=args.fps, final_act=final_act,
-                            mod_jar=mod_jar, window=pinned if args.window == "default" else args.window)
+                            mod_jar=mod_jar, fullscreen=full,
+                            window=None if full else pinned if args.window == "default" else args.window)
 
     env = gamedir.game_env(game)
     env["PYTHONPATH"] = str(root / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
@@ -978,7 +1014,8 @@ def main(argv: list[str] | None = None) -> int:
           f"{search_line(search) if search else ''}"
           f"{', the advisor on (keys in the game window: P you play / the network plays, L the last rooms, C the deck)' if advisor else ''}"
           f"{', starting with you playing' if args.advise else ''}"
-          + (f", window {sized[0][0]}x{sized[0][1]}" + {"kept": " (kept from the last launch; --window WxH changes it)",
+          + (f", full screen {full[0]}x{full[1]} (--no-fullscreen: a window)" if full else
+             f", window {sized[0][0]}x{sized[0][1]}" + {"kept": " (kept from the last launch; --window WxH changes it)",
                                                         "asked": " (remembered for the next launches)"}.get(sized[1], "")
              if sized and (sized[1] != "pinned" or args.window) else ""),
           flush=True)

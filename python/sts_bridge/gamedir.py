@@ -355,15 +355,23 @@ def window_ok(width: int, height: int) -> bool:
     return width * 9 == height * 16 and 800 <= width <= 7680
 
 
+# The window's size while the game runs in full screen (`prepare`'s ``fullscreen``: ``info.displayconfig`` then holds
+# the display's mode): what a later windowed launch goes back to.
+WINDOW_KEPT = "window.kept"
+
+
 def window_size(game: Path, asked: tuple[int, int] | None, pinned: tuple[int, int]) -> tuple[tuple[int, int], str]:
     """The window's size for a launch from ``game``, and where it comes from: ``asked`` (``launch --window``); else
     the one the game directory holds (``kept``: the last launch's, or one chosen in the game's own settings, which
-    writes the same ``info.displayconfig``) when the bridge runs in it (`window_ok`); else the pinned profile's
-    (``pinned``)."""
+    writes the same ``info.displayconfig``; after a full-screen launch the one set aside in `WINDOW_KEPT`) when the
+    bridge runs in it (`window_ok`); else the pinned profile's (``pinned``)."""
     if asked is not None:
         return asked, "asked"
     try:
-        lines = (game / "info.displayconfig").read_text().split()
+        try:
+            lines = (game / WINDOW_KEPT).read_text().split()
+        except OSError:
+            lines = (game / "info.displayconfig").read_text().split()
         held = (int(lines[0]), int(lines[1]))
     except (OSError, ValueError, IndexError):
         return pinned, "pinned"
@@ -374,7 +382,8 @@ def window_size(game: Path, asked: tuple[int, int] | None, pinned: tuple[int, in
 
 def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool = True, fps: int | None = None,
             final_act: bool = False, mod_jar: Path | None = None,
-            window: tuple[int, int] | None = None) -> tuple[tuple[int, int], str]:
+            window: tuple[int, int] | None = None,
+            fullscreen: tuple[int, int] | None = None) -> tuple[tuple[int, int], str]:
     """Materializes ``game`` (creating it, or reusing one marked by ``MARKER``) for one launch with ``files``
     (`game_files`: the game's jar and Java stay where they are; the three mods' jars are copied in, `copy_mods`).
     ``fps`` overrides the profile's frame cap (and turns vsync off): at 10 fps the game's frame
@@ -383,7 +392,9 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
     the profile's final-act overlay (module docs; a heart run). ``mod_jar``: a bridge mod jar to run in place of the
     installed ``SelfStsBridge.jar`` (a development build: `launch`'s SELFSTS_MOD_JAR). ``window``: the game window's
     size (`window_size`: asked for here, else the one this directory holds, else the pinned profile's 1280 x 720);
-    the rest of the display config (the frame cap, windowed, vsync) is the profile's at every launch. Returns the
+    the rest of the display config (the frame cap, windowed, vsync) is the profile's at every launch. ``fullscreen``
+    (a local addition, 2026-12-04: ``launch --fullscreen``): the display's mode, which the game then fills (its own
+    full-screen setting; the window's size is set aside for the next windowed launch: `WINDOW_KEPT`). Returns the
     window's size and where it came from."""
     root = repo_root()
     profile_dir = root / "data/profile"
@@ -428,6 +439,11 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
     display = [str(x) for x in profile["display_config"]]  # width, height, fps, fullscreen, wfs, vsync
     size, source = window_size(game, window, (int(display[0]), int(display[1])))
     display[0], display[1] = str(size[0]), str(size[1])
+    if fullscreen is not None:
+        (game / WINDOW_KEPT).write_text(f"{size[0]} {size[1]}\n")
+        display[0], display[1], display[3], display[4] = str(fullscreen[0]), str(fullscreen[1]), "true", "false"
+    else:
+        (game / WINDOW_KEPT).unlink(missing_ok=True)
     if fps is not None:
         display[2], display[5] = str(fps), "false"
     (game / "info.displayconfig").write_text("".join(f"{line}\n" for line in display))
