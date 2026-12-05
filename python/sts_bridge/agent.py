@@ -319,6 +319,14 @@ def _floor_wins(wtrack) -> dict | None:
         return None
 
 
+class Back:
+    """`_play`'s ``advise`` when the human went back: the game, in message ``msg``, stands again in the room the shadow
+    left by the human's last move, its Proceed (the map that step opened was closed again)."""
+
+    def __init__(self, msg: dict):
+        self.msg = msg
+
+
 def run_shadow(job: dict, link: Link) -> dict:
     """G2/G4: the shadow engine at the job's seed. Each env decision's action (``job["policy"]``:
     ``random``, uniform over the env's legal actions from ``policy_seed``) goes to the env; each
@@ -1307,6 +1315,20 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         else:
             adv.mode(False)
         strange, lost, first, searched = 0, None, None, None
+
+        def went_back(m: dict) -> bool:
+            """Whether message ``m`` is the room the shadow left by the human's last move, its Proceed: the real game's
+            map, opened from a room that is done, can be closed again (Return), and the room is then as it was (a
+            shop still sells); the engine's map has no such step. ``room`` holds the shadow of before that move."""
+            if room is None or kind != "MAP" or len(sh.actions) != room["at"] + 1 or sh.rebuilds != room["sh"]["rebuilds"] \
+                    or len(sh.resyncs) != room["sh"]["resyncs"] or m["game_state"].get("screen_name") in PEEK_SCREENS:
+                return False
+            ep = room["sh"]["replica"]
+            try:
+                return not (differs_safely(ep, m) or extra_diffs(json.loads(ep.state_json()), m))
+            except Exception:  # noqa: BLE001 - nothing told: the pause loop's own answer stands
+                return False
+
         # A hand selection's picks stay the human's to take back until the selection ends: held here, the shadow's
         # only then (`advisor.Selection`; with a bridge mod that keeps the hand's order when a card returns to it).
         sel = Selection(sh) if kind == "HAND_SELECT" and manual_steps and mod.get("hand_order") else None
@@ -1431,6 +1453,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 elif rng_only(d, HAZARD_STREAMS.get(copy.deepcopy(tracker).check(kind, eng, x), frozenset())):
                     drifted.append((a, masked, x, nxt, override))  # (a frame-time hazard's stream alone: resynced below)
             found = found or (drifted if len(drifted) == 1 else [])
+            if not found and went_back(nxt):
+                return Back(nxt)
             if found:
                 top = adv.rec["top"] if adv.rec else None
                 # The network's own moves first, its choice before all.
@@ -1549,6 +1573,17 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     # wrong then is the pause loop's to explain or `lost_run`'s to say, never a report that closes the game (`fail`).
     in_hand = False
     tracked = -1  # the decision the W display was last told of
+    # The shadow and the loop's memory as they stood before the human's last move, when that was a room's Proceed (the
+    # step back into the room: ``advise``'s `Back`), else None.
+    room = None
+
+    def room_before() -> dict | None:
+        """``room`` as of now: the shadow (`Shadow.snapshot`), the translator and the trackers, copied."""
+        try:
+            return {"sh": sh.snapshot(), "tr": copy.deepcopy(tr), "at": len(sh.actions), "hazards": len(hazards),
+                    "trackers": copy.deepcopy((tracker, ethereal, soul, *resets)), "recent": copy.deepcopy(recent)}
+        except Exception:  # noqa: BLE001 - no copy, no step back: the agent then says it lost track, as before
+            return None
     while True:
         i = 0
         while i < len(pending):
@@ -1792,6 +1827,35 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         if adv is not None:
             if not humans:
                 got = advise()
+                if isinstance(got, Back):
+                    # The human closed the map their Proceed had opened and stands in the room again: the shadow, the
+                    # translator and the trackers are those of before that step, and the loop goes on from there (the
+                    # step's record stays in steps.ndjson, with this one behind it).
+                    undone = sh.replica.step
+                    try:
+                        sh.restore(room["sh"])
+                    except Exception as e:  # noqa: BLE001 - the env's replay refused: nothing changed
+                        return lost_run("the room was entered again after its Proceed, and the simulator could not be "
+                                        f"taken back there ({type(e).__name__}: {e})")
+                    tr = room["tr"]
+                    for obj, was in zip((tracker, ethereal, soul, *resets), room["trackers"]):
+                        vars(obj).clear()
+                        vars(obj).update(vars(was))
+                    del hazards[room["hazards"]:]
+                    if recent is not None and room["recent"] is not None:
+                        try:  # (the log panel is for reading: never the run's problem)
+                            vars(recent).clear()
+                            vars(recent).update(vars(room["recent"]))
+                            adv.rooms(recent.rows(_floor_wins(wtrack)))
+                        except Exception:  # noqa: BLE001
+                            link.log("log panel off: " + traceback.format_exc())
+                            recent = None
+                    steps.write(json.dumps({"i": undone, "kind": "MAP", "input": "back", "command": "(click)",
+                                            "next": sh.replica.kind, "hash": sh.replica.hash, "waits": 0, "human": "back"}) + "\n")
+                    link.log(f"advisor: back in the room at decision {len(sh.actions)} (floor "
+                             f"{sh.replica_state()['run']['floor']}): the map its Proceed opened was closed again: followed")
+                    msg, pending, humans, auto_made, human, room = got.msg, [], [], None, None, None
+                    continue
                 if isinstance(got, dict):
                     return got
                 humans = list(got or [])
@@ -1801,11 +1865,12 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 if not in_hand:
                     (out / "human").touch()  # (launch: a run a human plays takes a human's time)
                 in_hand = True
+                room = room_before() if x == "confirm" and sh.replica.kind != "MAP" else None
                 action_start = sh.replica.step
                 sh.step(a, masked, x if override else None)
                 pending = sh.take_inputs()
                 continue
-        in_hand = False
+        in_hand, room = False, None
         n_rec = len(player.records) if player is not None else 0
         thought = time.monotonic()
         # A Match and Keep pick the env shows for the human's sake (`Shadow.match_rule`): the network never learned one,

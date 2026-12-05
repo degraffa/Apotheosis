@@ -357,6 +357,37 @@ class Shadow:
             self._obs = env.observation()
         self.rebuilds += 1
 
+    def snapshot(self) -> dict:
+        """The shadow as it stands, for `restore`: a copy of the replica, and how far every record of `step`, of the
+        resyncs and of the rebuilds goes (`agent._play`'s step back into a room whose map the human closed again:
+        neither engine has an input that undoes one; a local addition, 2026-12-05)."""
+        return {"replica": self.replica.copy(), "actions": len(self.actions), "unmasked": dict(self.unmasked),
+                "resyncs": len(self.resyncs), "rng_sets": len(self.rng_sets), "card_sets": len(self.card_sets),
+                "cut_sets": len(self.cut_sets), "overrides": list(self.unseeded_overrides), "rebuilds": self.rebuilds}
+
+    def restore(self, snap: dict) -> None:
+        """The shadow back where `snapshot` took ``snap``: the replica is its copy (one restore a snapshot), the
+        records are cut back to then, and the env is a new one that replayed the actions of until then
+        (`rebuild_env`, then `use_env`: a copy of an env starts a new list of inputs, and `rebuild_env` reads the
+        whole one). Nothing changes when that replay fails (the ``RuntimeError`` is raised)."""
+        was = (self.replica, list(self.actions), self.unmasked, list(self.resyncs), list(self.rng_sets),
+               list(self.card_sets), list(self.cut_sets))
+        try:
+            self.replica = snap["replica"]
+            del self.actions[snap["actions"]:]
+            self.unmasked = dict(snap["unmasked"])
+            del self.resyncs[snap["resyncs"]:]
+            del self.rng_sets[snap["rng_sets"]:]
+            del self.card_sets[snap["card_sets"]:]
+            del self.cut_sets[snap["cut_sets"]:]
+            env = self.rebuild_env(snap["overrides"])
+        except Exception:
+            self.replica, self.unmasked = was[0], was[2]
+            self.actions[:], self.resyncs[:], self.rng_sets[:], self.card_sets[:], self.cut_sets[:] = \
+                was[1], was[3], was[4], was[5], was[6]
+            raise
+        self.use_env(env, snap["overrides"])
+
     def env_rng(self) -> dict:
         """The env's game's 13 RNG streams, ``{java name: (s0, s1, counter)}``."""
         return self.env.rng()
