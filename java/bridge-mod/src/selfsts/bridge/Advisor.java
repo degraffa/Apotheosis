@@ -840,7 +840,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         return;
       case "potion": {
         AbstractPotion po = pl.potions.get(Integer.parseInt(t[2]));
-        Spot s = box(po.hb, m, rank);
+        // As wide as the bottle: the slots stand closer than their hitboxes are wide, and two neighbours' corners
+        // would run into each other.
+        Spot s = box(po.hb.cX, po.hb.cY, Math.min(po.hb.width, 40.0F * Settings.scale), po.hb.height, m, rank, false);
         if (t.length > 3) {
           monster(Integer.parseInt(t[3]), m, rank, s, "potion " + t[1]);
         }
@@ -1105,7 +1107,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
             ly = sp.cy + sp.h / 2.0F - 6.0F * s - row / 2.0F - n * row;
           } else {
             lx = sp.cx;
-            ly = below ? sp.cy - sp.h / 2.0F - 20.0F * s - n * row : sp.cy + sp.h / 2.0F + 20.0F * s + n * row;
+            ly = below ? sp.cy - sp.h / 2.0F - 28.0F * s - n * row : sp.cy + sp.h / 2.0F + 20.0F * s + n * row;
           }
           label(sb, font, label, lx, ly, k == 0 ? col : p.win, alpha);
         }
@@ -1129,10 +1131,16 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
 
   /** The game's targeting reticle (J:core/AbstractCreature.java:881-887, 1131-1170) around a box, in {@code col}. */
   private static void reticle(SpriteBatch sb, float cx, float cy, float w, float h, float off, Color col, float alpha) {
-    corner(sb, cx - w / 2.0F + off, cy + h / 2.0F - off, false, false, col, alpha);
-    corner(sb, cx + w / 2.0F - off, cy + h / 2.0F - off, true, false, col, alpha);
-    corner(sb, cx - w / 2.0F + off, cy - h / 2.0F + off, false, true, col, alpha);
-    corner(sb, cx + w / 2.0F - off, cy - h / 2.0F + off, true, true, col, alpha);
+    // The corners stay on the screen: a box at its edge (the potions' slots reach the top) keeps all four whole.
+    float edge = 13.0F * Settings.scale;
+    float left = Math.max(cx - w / 2.0F + off, edge);
+    float right = Math.min(cx + w / 2.0F - off, Settings.WIDTH - edge);
+    float top = Math.min(cy + h / 2.0F - off, Settings.HEIGHT - edge);
+    float bottom = Math.max(cy - h / 2.0F + off, edge);
+    corner(sb, left, top, false, false, col, alpha);
+    corner(sb, right, top, true, false, col, alpha);
+    corner(sb, left, bottom, false, true, col, alpha);
+    corner(sb, right, bottom, true, true, col, alpha);
   }
 
   private static void corner(SpriteBatch sb, float x, float y, boolean flipX, boolean flipY, Color col, float alpha) {

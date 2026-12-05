@@ -146,8 +146,34 @@ public class HudOverlay implements RenderSubscriber {
     return ok ? t : t.replace(DOT, DOT_FALLBACK);
   }
 
+  /**
+   * CommunicationMod logs every message whole at INFO ({@code DataWriter}: the game's state as JSON, some 20 kB), and
+   * ModTheSpire keeps everything the game prints in its log window's text for as long as the game runs. Under
+   * autoplay that is a message a command; while a human plays the agent polls ten times a second, the log grows by
+   * some 400 MB an hour, and after about 25 minutes the game's 1 GB heap is full: seconds of stutter (the garbage
+   * collector), then CommunicationMod's writer dies of an OutOfMemoryError and the game answers the agent no more
+   * (the user's run of 2026-12-04, floor 35). The two loggers are set to WARN: the agent's messages.ndjson holds
+   * every message anyway. {@code -Dselfsts.messages.log=on} keeps the lines. (A local addition to the released mod.)
+   */
+  public static final String MESSAGES_LOG_PROPERTY = "selfsts.messages.log";
+
+  private static void quietMessages() {
+    if ("on".equalsIgnoreCase(System.getProperty(MESSAGES_LOG_PROPERTY, "off"))) {
+      return;
+    }
+    try {
+      org.apache.logging.log4j.core.config.Configurator.setLevel("communicationmod.DataWriter",
+          org.apache.logging.log4j.Level.WARN);
+      org.apache.logging.log4j.core.config.Configurator.setLevel("communicationmod.DataReader",
+          org.apache.logging.log4j.Level.WARN);
+    } catch (Throwable e) {  // (another logging setup: the lines stay, and so does the game)
+      System.err.println("selfsts: CommunicationMod's message log is not quieted: " + e);
+    }
+  }
+
   /** ModTheSpire's entry: the listener and the render hook, when the bridge asked for a HUD. */
   public static void initialize() {
+    quietMessages();
     String p = System.getProperty(PORT_PROPERTY);
     if (p == null || p.trim().isEmpty()) {
       return;
