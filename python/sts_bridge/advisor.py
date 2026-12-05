@@ -94,13 +94,15 @@ STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pul
          "deck_intents": "playing",
          # The win rate if an option is taken (`sts_bridge.winif`; the mod's version 19 draws the marks' labels):
          # computed and shown at all, its colour (hex RRGGBB) and the determinized worlds each number averages over.
-         # Off in this fork (the release's default is on): the user, 2026-12-04, wants the run's win probability in
-         # its own panel alone, not a second number on every mark; "win": true in the style file turns it on.
-         "win": False, "win_color": "6fc3ff", "win_worlds": 8}
+         # In this fork the number stands in the panel's list of options alone ("win_marks": false; the release
+         # draws it on every mark too): the user, 2026-12-04, wants no second number on a mark, the win rate "in its
+         # own window". "win_marks": true in the style file brings the marks' labels back, "win": false computes none.
+         "win": True, "win_marks": False, "win_color": "6fc3ff", "win_worlds": 8}
 MOD_STYLE = ("color", "alt", "glow", "alt_glow", "pulse", "labels", "top_label")
 # What each style key takes (`Advisor._style` keeps the default for anything else: the file is edited by hand while
 # the game runs, and neither a typo nor a null may stop the display, let alone the run).
-_KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "lines", "log", "log_on_screens", "deck", "win")},
+_KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "lines", "log", "log_on_screens", "deck", "win",
+                                                     "win_marks")},
           **{k: ("number", "a number") for k in ("glow", "alt_glow", "pulse", "min_p", "max_marks", "log_lines", "log_width",
                                                  "deck_scale", "deck_min_scale", "deck_rows", "win_worlds")},
           **{k: ("hex", "six hex digits (RRGGBB)") for k in ("color", "alt", "deck_rare", "deck_uncommon", "win_color")},
@@ -629,7 +631,7 @@ class Advisor:
                     return
                 wins = {o["action"]: win_pct(o["win"]) for o in rec["options"] if o.get("win") is not None}
                 for m, a in zip(rec["marks"], rec["mark_actions"]):
-                    if a in wins:
+                    if a in wins and self.style["win_marks"]:
                         m["win"] = wins[a]
                 rec["lines"] = self._lines(rec)
                 adv = self.last["adv"]
