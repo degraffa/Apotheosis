@@ -54,6 +54,11 @@ PORTAL_LOG_EVERY = 30.0  # seconds between the hold's log lines after its first 
 
 # The screens a player opens to look at something, from which the game returns to where it stood (CommunicationMod's
 # ``screen_name``, `AbstractDungeon.CurrentScreen`): the advisor's pause loop waits on them (`_play`'s `advise`).
+# The reward items the env claims by itself (the gold, a potion a free slot can hold): under the human's hand they are
+# the human's to click (`_play`'s ``hold_claims``; CommunicationMod's ``reward_type``).
+REWARD_CLAIMS = ("GOLD", "STOLEN_GOLD", "POTION")
+# How long a message without a run in it is waited on before the run counts as left (`_play`'s ``between_acts``).
+ACT_GRACE = 30.0
 PEEK_SCREENS = frozenset({"MASTER_DECK_VIEW", "SETTINGS", "INPUT_SETTINGS", "GAME_DECK_VIEW", "DISCARD_VIEW",
                           "EXHAUST_VIEW", "MAP", "CARD_REWARD", "FTUE"})
 
@@ -933,6 +938,28 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         take = getattr(link, "drain", None)
         return take(None) if take is not None else None
 
+    def between_acts(m: dict) -> dict | None:
+        """A message without a run in it (``in_game`` false, no error) under the human's hand: the game shows none
+        while it builds the next act's dungeon, between the boss relic's pick and the new map, and a poll that lands
+        there was read as the run left, so launch closed the game at every act's end (the user's run of 2026-12-04, at
+        Act 1's: a local fix). The game is asked for its state (the one command it takes there) until the run is back:
+        that message, or None when it stays away for `ACT_GRACE` seconds (the main menu: the run was left)."""
+        if "error" in m or m.get("in_game", True):
+            return None
+        until = time.monotonic() + ACT_GRACE
+        while time.monotonic() < until:
+            time.sleep(0.2)
+            link.send("state")
+            nxt = link.recv()
+            if nxt is None or "error" in nxt:
+                return None
+            nxt = getattr(link, "drain", lambda n: n)(nxt)
+            if nxt.get("in_game", True) and "game_state" in nxt:
+                link.log(f"advisor: the game showed no run for a moment at decision {len(sh.actions)} (the next act's "
+                         "dungeon being built): waited on")
+                return nxt
+        return None
+
     def lost_run(why: str, **extra) -> dict:
         """The agent can no longer follow a run the human holds: said on the panel and in the log, the evidence
         written as a divergence's (``divergence.json``, class ``advisor``), and the report returned only once the game
@@ -948,6 +975,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             if nxt is None:
                 return rep
             nxt = getattr(link, "drain", lambda m: m)(nxt)
+            nxt = between_acts(nxt) or nxt
             if "error" in nxt or not nxt.get("in_game", True) or "game_state" not in nxt \
                     or nxt["game_state"].get("screen_type") == "GAME_OVER":
                 return rep
@@ -999,6 +1027,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             if m is None:
                 return None
             m = getattr(link, "drain", lambda n: n)(m)
+            m = between_acts(m) or m
             if "error" in m or not m.get("in_game", True) or "game_state" not in m:
                 return "the game left the run before the turn's end was clicked"
             if not differs_safely(sh.replica, m):  # the game stands at the turn's end, waiting for the click
@@ -1019,6 +1048,149 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             strange += 1
             if strange >= LOST_POLLS and m["game_state"].get("screen_name") not in PEEK_SCREENS:
                 return f"something other than the turn's end was clicked where it was the only move ({x!r} was the env's)"
+
+    def reward_key(item: dict) -> tuple:
+        """What tells one item of the game's reward list from another."""
+        return (item.get("reward_type"), item.get("gold"), (item.get("potion") or {}).get("id"),
+                (item.get("relic") or {}).get("id"))
+
+    def claims_ahead(x: str, at: int) -> list[tuple[str, dict]]:
+        """The run of the env's own steps from ``x`` on (``pending[at:]`` behind it) that claim the gold or a potion
+        of the reward screen the game shows (`REWARD_CLAIMS`), each with the game's item; none when the message in
+        hand is not the replica's state (the list would not be the one the steps index)."""
+        gs = msg.get("game_state") or {}
+        if sh.replica.kind != "COMBAT_REWARD" or gs.get("screen_type") != "COMBAT_REWARD" or differs_safely(sh.replica, msg):
+            return []
+        items = list((gs.get("screen_state") or {}).get("rewards") or [])
+        ep, chain = sh.replica.copy(), []
+        for c in [x, *pending[at:]]:
+            tok = c.split()
+            if ep.kind != "COMBAT_REWARD" or tok[0] != "opt" or c not in ep.legal:
+                break
+            k = int(tok[1])
+            if k >= len(items) or items[k].get("reward_type") not in REWARD_CLAIMS:
+                break
+            chain.append((c, items.pop(k)))
+            ep.act(c)
+        return chain
+
+    def hold_claims(chain: list[tuple[str, dict]]):
+        """Under the human's hand the reward screen's gold and potions, which the env claims by itself, are theirs
+        to click (``job["manual_claims"]``, launch's default; the user, 2026-12-04, a local addition: the release's
+        bridge sends the claims, and the items vanish as the screen opens). The bridge sends nothing, marks the next
+        item (`advisor.Advisor.forced`) and polls. ``chain``: `claims_ahead`'s. Returns
+
+        - ``(message, n)``: the game shows the first ``n`` claims made, in the env's order (the message after them);
+        - ``(None, n)``: all ``n`` are made and the human has clicked on (a relic or a card taken before them): the
+          steps are theirs, unseen, and `advise` explains what else the game shows;
+        - None: the key gave the run back to the network, or the game closed (the bridge sends the step);
+        - a string: why the agent cannot go on (the room left with an item unclaimed: the env has it).
+
+        The items may be clicked in any order: a state that holds some of them in another order is waited on. When
+        something else of the screen is taken first (a relic, a card), the env's order can no longer be the
+        game's, and the moves `advise` can explain from the decision behind the claims are few, so the bridge then
+        claims what is left itself, at once, as the release does."""
+        nonlocal msg
+        from .hud import _reward
+
+        posts, ep = [], sh.replica.copy()
+        for c, _ in chain:
+            ep.act(c)
+            posts.append(ep.copy())
+        want = [reward_key(item) for _, item in chain]
+
+        def split(gs: dict) -> tuple[list[tuple[int, int]], list[str]]:
+            """The chain's items still on the game's list, as (index there, position in the chain), and the others."""
+            now = [reward_key(r) for r in (gs.get("screen_state") or {}).get("rewards") or []]
+            used, left = set(), []
+            for j, key in enumerate(want):
+                for i, k in enumerate(now):
+                    if i not in used and k == key:
+                        used.add(i)
+                        left.append((i, j))
+                        break
+            return left, sorted(repr(k) for i, k in enumerate(now) if i not in used)
+
+        def mark(m: dict, i: int, j: int) -> None:
+            """Marks the game's item ``i`` (the chain's ``j``-th), once per state the game shows: the mod draws a
+            mark only in the state its payload came for."""
+            nonlocal told
+            g = m["game_state"]
+            sig = (j, g.get("gold"), tuple(q.get("id") for q in g.get("potions") or []),
+                   len((g.get("screen_state") or {}).get("rewards") or []))
+            if sig == told or not idle(m):
+                return
+            told = sig
+            try:
+                adv.forced(m, f"choose {i}", _reward(chain[j][1]), "yours to take")
+            except Exception:  # noqa: BLE001 - the display must never stop the run
+                pass
+
+        def made(g: dict) -> bool:
+            """Whether the game holds what the claims give (its gold and its potions are the replica's after them),
+            whatever else was clicked since."""
+            try:
+                p = json.loads(posts[-1].state_json())["player"]
+                held = [q["id"] if q else None for q in p["potions"]]
+                shown = [None if q.get("id") == "Potion Slot" else q.get("id") for q in g.get("potions") or []]
+                return g.get("gold") == p["gold"] and held == shown
+            except Exception:  # noqa: BLE001 - unknown: not made
+                return False
+
+        floor = msg["game_state"].get("floor")
+        others0 = split(msg["game_state"])[1]
+        strange, told, said = 0, None, False
+        while True:
+            link.send(f"wait {POLL_FRAMES}")
+            m = link.recv()
+            if m is None:
+                return None
+            m = getattr(link, "drain", lambda n: n)(m)
+            m = between_acts(m) or m
+            if "error" in m or not m.get("in_game", True) or "game_state" not in m:
+                return "the game left the run before the reward screen's gold or potion was taken"
+            g = m["game_state"]
+            if not differs_safely(sh.replica, m):  # the game stands at the claims, waiting for the click
+                strange, msg = 0, m
+                if autoplay(m):
+                    return None
+                mark(m, int(chain[0][0].split()[1]), 0)
+                continue
+            if not idle(m):
+                continue  # the click still resolves: its state comes with a later message
+            for n, post in enumerate(posts, 1):
+                if not differs_safely(post, m):
+                    return m, n
+            if g.get("floor") != floor:
+                if made(g):
+                    return None, len(chain)  # (taken, and the room left in the same report: `advise` explains the rest)
+                return ("the room was left with its gold or a potion not taken (the env takes them as the reward "
+                        "screen opens, so it cannot follow a run that leaves them)")
+            if g.get("screen_type") != "COMBAT_REWARD":
+                continue  # a card reward opened, the map, the deck: waited on
+            left, others = split(g)
+            if others == others0:
+                # The env's own items alone were clicked, in another order: waited on, the next one marked.
+                if not left:
+                    strange += 1  # (all taken, yet not the state the env's order gives: two potions in swapped slots)
+                    if strange >= LOST_POLLS:
+                        return "the reward screen's potions were taken in another order than the env's (their slots differ)"
+                else:
+                    mark(m, *left[0])
+                continue
+            # Another item of the screen was taken first.
+            if not left:
+                return None, len(chain)
+            if not said:
+                said = True
+                link.log(f"advisor: another reward was taken before the screen's gold or potion at decision "
+                         f"{len(sh.actions)}: the bridge claims what is left itself (the env's order is fixed)")
+            link.send(f"choose {left[0][0]}")
+            reply = link.recv()
+            if reply is None:
+                return None
+            if "error" not in reply and len(left) == 1:
+                return None, len(chain)  # the last of them is taken: whatever the human clicks next is `advise`'s
 
     def state_message() -> dict | None:
         """The game's state after a reply that held none (a refused command): asked for, the newest taken."""
@@ -1073,6 +1245,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             if nxt is None:
                 return report("the game closed stdin")
             nxt = getattr(link, "drain", lambda m: m)(nxt)
+            nxt = between_acts(nxt) or nxt
             if "error" in nxt or not nxt.get("in_game", True) or "game_state" not in nxt:
                 # `wait` refused or the run left (the main menu): nothing more to follow.
                 return report("the game left the run while you played" + (f" (the agent had lost track: {lost})" if lost else ""),
@@ -1209,6 +1382,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     # how many are left, and the game's message after the last of them.
     auto_made = None
     manual_end = bool(job.get("manual_end"))  # a forced END TURN under the human's hand is theirs to click (`hold_end`)
+    manual_claims = bool(job.get("manual_claims"))  # a reward screen's gold and potions too (`hold_claims`)
     # The human's move whose input is the next: (its input, the game's message after it or None, how the env took it).
     human = None
     # The inputs in hand are a human's action's (their own input and the env's auto-steps behind it): whatever goes
@@ -1233,12 +1407,20 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 auto_made = (left - 1, made) if left > 1 else None
                 by_human, after_human, human_how, note = True, made if left == 1 else None, "auto", None
             elif in_hand and not by_human:
-                first = before_auto(x)
+                chain = claims_ahead(x, i) if manual_claims and not humans else []
+                first = hold_claims(chain) if chain else before_auto(x)
                 if first is None and manual_end and x == "end" and kind == "COMBAT_TURN":
                     first = hold_end(x)
                 if isinstance(first, str):
                     return lost_run(first, input=x)
-                if first is not None:  # the human made the env's own next step themselves
+                if isinstance(first, tuple):
+                    # The human took the first n of the reward screen's claims (`hold_claims`): this step and the
+                    # n - 1 behind it are theirs; the message, when there is one, is the last one's.
+                    made, n = first
+                    if n > 1:
+                        auto_made = (n - 1, made)
+                    by_human, after_human, human_how, note = True, made if n == 1 else None, "auto", None
+                elif first is not None:  # the human made the env's own next step themselves
                     by_human, after_human, human_how, note = True, first, "auto", None
             eng = sh.replica_state()
             h = tracker.check(kind, eng, x)

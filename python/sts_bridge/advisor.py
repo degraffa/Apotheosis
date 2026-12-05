@@ -675,14 +675,15 @@ class Advisor:
         rec["lines"] = self._lines(rec)
         return rec
 
-    def forced(self, msg: dict, cmd: str, label: str) -> None:
-        """The env's own next step left for the human to click (a forced END TURN: `agent._play`'s ``hold_end``): the
-        one move there is, marked where CommunicationMod's command ``cmd`` would click."""
+    def forced(self, msg: dict, cmd: str, label: str, why: str = "the only move") -> None:
+        """The env's own next step left for the human to click (a forced END TURN: `agent._play`'s ``hold_end``; a
+        reward screen's gold or potion: ``hold_claims``): the one move there is, marked where CommunicationMod's
+        command ``cmd`` would click, with ``why`` beside its name in the panel."""
         self._style()
         self.auto, self.rec = False, None
         gs = msg.get("game_state") or {}
         hand = [c.get("uuid") for c in (gs.get("combat_state") or {}).get("hand") or []]
-        lines = [[["", "dim"], [label, "adv"], ["  the only move", "dim"]]] if self.style["lines"] else []
+        lines = [[["", "dim"], [label, "adv"], [f"  {why}", "dim"]]] if self.style["lines"] else []
         self._send({"auto": False, "screen": gs.get("screen_type") or "", "floor": gs.get("floor", -1),
                     **({"hand": hand} if gs.get("combat_state") else {}),
                     "marks": [{"cmd": cmd, "p": 1.0}], **({"lines": lines} if lines else {})})
