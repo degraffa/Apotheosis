@@ -45,6 +45,7 @@ import com.megacrit.cardcrawl.ui.buttons.SingingBowlButton;
 import com.megacrit.cardcrawl.ui.buttons.SkipCardButton;
 import com.megacrit.cardcrawl.ui.campfire.AbstractCampfireOption;
 import com.megacrit.cardcrawl.ui.panels.EnergyPanel;
+import com.megacrit.cardcrawl.ui.panels.PotionPopUp;
 import communicationmod.ChoiceScreenUtils;
 import java.util.ArrayList;
 import java.util.IdentityHashMap;
@@ -167,6 +168,18 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     boolean target;
     float p;
     String win;
+    /** A target's spot: the card or the box it is the target of (the same mark's). */
+    Spot source;
+    /** A mark with a target: what it does at its card or box ({@code play}, {@code potion use}). Marks alike there,
+     * with different targets, are one label ({@link #combine}). */
+    String act;
+    /** The first spot at the same card or box (itself when it is the first): the labels there stack from its count. */
+    Spot at;
+    /** The spot whose label speaks for this one too: itself, or a better-ranked mark of the same card or potion at
+     * another target; {@code sum} is there the probability of them all. */
+    Spot group;
+    float sum;
+    int rows;  // (render's scratch: the label rows drawn at this spot so far)
   }
 
   /** The cards used so far ({@link #receiveCardUsed}): how many, and the uuids of the last {@link #USED_KEPT}. */
@@ -485,6 +498,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         return;
       }
       resolve(p);
+      combine();
       if (!visible) {
         visible = true;
         visibleSince = System.nanoTime();
@@ -639,7 +653,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     }
   }
 
-  private static void card(AbstractCard c, Mark m, int rank) {
+  private static Spot card(AbstractCard c, Mark m, int rank) {
     Spot s = new Spot();
     s.card = c;
     s.rank = rank;
@@ -650,9 +664,10 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     if (had == null || rank < had.rank) {
       cardSpots.put(c, s);
     }
+    return s;
   }
 
-  private static void box(float cx, float cy, float w, float h, Mark m, int rank, boolean target) {
+  private static Spot box(float cx, float cy, float w, float h, Mark m, int rank, boolean target) {
     Spot s = new Spot();
     s.cx = cx;
     s.cy = cy;
@@ -661,19 +676,74 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     s.rank = rank;
     s.target = target;
     s.p = m.p;
-    s.win = target ? null : m.win;
+    s.win = m.win;
     spots.add(s);
+    return s;
   }
 
-  private static void box(Hitbox hb, Mark m, int rank) {
-    if (hb != null) {
-      box(hb.cX, hb.cY, hb.width, hb.height, m, rank, false);
+  private static Spot box(Hitbox hb, Mark m, int rank) {
+    return hb == null ? null : box(hb.cX, hb.cY, hb.width, hb.height, m, rank, false);
+  }
+
+  /** The target of a mark whose card or box is {@code source}: {@code act} is what the mark does there. */
+  private static void monster(int index, Mark m, int rank, Spot source, String act) {
+    if (source != null) {
+      source.act = act;
+    }
+    AbstractMonster mo = AbstractDungeon.getCurrRoom().monsters.monsters.get(index);
+    box(mo.hb.cX, mo.hb.cY, mo.hb.width, mo.hb.height, m, rank, true).source = source;
+  }
+
+  private static boolean same(Spot a, Spot b) {
+    return a.card != null ? a.card == b.card
+        : b.card == null && Math.abs(a.cx - b.cx) < 1.0F && Math.abs(a.cy - b.cy) < 1.0F;
+  }
+
+  /**
+   * The marks that are one card, or one potion, at different targets (a local change, 2026-12-04: their labels were
+   * drawn one over the other): one label at the card or the slot, the first (best-ranked) mark's, with the
+   * probabilities of them all summed, and each target carries its own while the player holds the card ({@link
+   * #render}). Other marks at one place (a potion's use and its discard) keep a label each, stacked ({@code at}).
+   */
+  private static void combine() {
+    for (int i = 0; i < spots.size(); i++) {
+      Spot a = spots.get(i);
+      if (a.target) {
+        continue;
+      }
+      a.at = a;
+      a.group = a;
+      a.sum = a.p;
+      for (int j = 0; j < i; j++) {
+        Spot b = spots.get(j);
+        if (b.target || !same(a, b)) {
+          continue;
+        }
+        if (a.at == a) {
+          a.at = b.at;
+        }
+        if (a.act != null && a.act.equals(b.act) && b.group == b) {
+          a.group = b;
+          if (a.p >= 0.0F && b.sum >= 0.0F) {
+            b.sum += a.p;
+          }
+          break;
+        }
+      }
     }
   }
 
-  private static void monster(int index, Mark m, int rank) {
-    AbstractMonster mo = AbstractDungeon.getCurrRoom().monsters.monsters.get(index);
-    box(mo.hb.cX, mo.hb.cY, mo.hb.width, mo.hb.height, m, rank, true);
+  /** The potion the player is aiming (its pop-up's Use clicked, the target not yet), or null. */
+  private static AbstractPotion aimedPotion() {
+    try {
+      PotionPopUp ui = AbstractDungeon.topPanel == null ? null : AbstractDungeon.topPanel.potionUi;
+      if (ui != null && ui.targetMode) {
+        return (AbstractPotion) ReflectionHacks.getPrivate(ui, PotionPopUp.class, "potion");
+      }
+    } catch (RuntimeException e) {
+      // (A game build without the field: the targets' own labels are not drawn for potions.)
+    }
+    return null;
   }
 
   @SuppressWarnings("unchecked")
@@ -696,9 +766,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         if (c == null) {
           return;
         }
-        card(c, m, rank);
+        Spot s = card(c, m, rank);
         if (t.length > 2) {
-          monster(Integer.parseInt(t[2]), m, rank);
+          monster(Integer.parseInt(t[2]), m, rank, s, "play");
         }
         return;
       }
@@ -707,9 +777,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         return;
       case "potion": {
         AbstractPotion po = pl.potions.get(Integer.parseInt(t[2]));
-        box(po.hb, m, rank);
+        Spot s = box(po.hb, m, rank);
         if (t.length > 3) {
-          monster(Integer.parseInt(t[3]), m, rank);
+          monster(Integer.parseInt(t[3]), m, rank, s, "potion " + t[1]);
         }
         return;
       }
@@ -912,40 +982,69 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       float a = fade();
       float s = Settings.scale;
       float breathe = (float) Math.sin(phase(p) * 2.0 * Math.PI);
+      // What the player holds: the card hovered, dragged or aimed, or the potion being aimed. While something is
+      // held only its own targets are drawn, each with its own label (a card at two targets: `combine`).
+      AbstractPlayer pl = AbstractDungeon.player;
+      AbstractCard heldCard = pl == null ? null : pl.hoveredCard;
+      AbstractPotion heldPotion = aimedPotion();
+      boolean holding = heldCard != null || heldPotion != null;
       for (Spot sp : spots) {
+        sp.rows = 0;
+      }
+      for (Spot sp : spots) {
+        boolean mine = false;
+        if (sp.target && holding) {
+          Spot src = sp.source;
+          mine = src != null && (src.card != null ? src.card == heldCard
+              : heldPotion != null && Math.abs(heldPotion.hb.cX - src.cx) < 1.0F && Math.abs(heldPotion.hb.cY - src.cy) < 1.0F);
+          if (!mine) {
+            continue;
+          }
+        }
         Color col = sp.rank == 0 ? p.color : p.alt;
         float strength = clamp((sp.rank == 0 ? p.glow : p.altGlow) * a, 0.0F, 1.0F);
         if (sp.card == null) {
           float off = (sp.rank == 0 ? 3.0F * breathe : 0.0F) * s - 4.0F * s;
           reticle(sb, sp.cx, sp.cy, sp.w, sp.h, off, col, strength);
         }
-        // The labels, stacked upward from the mark: the policy's probability, then the win rate if the action is
-        // taken (it arrives a moment later, so it is the upper one: the probability never moves).
-        boolean prob = sp.p >= 0.0F && !(sp.rank == 0 && !p.topLabel);
-        if (sp.target || !p.labels || (!prob && sp.win == null)) {
+        // The labels, stacked from the mark: the policy's probability, then the win rate if the action is taken (it
+        // arrives a moment later, so it is the outer one: the probability never moves). A card or a potion marked at
+        // several targets has one label, their sum; a target has its own while its card is held.
+        if (sp.target ? !mine : sp.group != sp) {
+          continue;
+        }
+        float pv = sp.target ? sp.p : sp.sum;
+        boolean prob = pv >= 0.0F && !(sp.rank == 0 && !p.topLabel);
+        if (!p.labels || (!prob && sp.win == null)) {
           continue;
         }
         BitmapFont font = sp.rank == 0 ? header : text;
         float row = font.getCapHeight() + 14.0F * s;
         float alpha = sp.rank == 0 ? a : 0.8F * a;
-        int n = 0;
+        Spot at = sp.target ? sp : sp.at;
+        // A box at the top of the screen (the potions' slots): the labels go below it, where they are whole.
+        boolean below = sp.card == null && !sp.target && sp.cy + sp.h / 2.0F + 20.0F * s + 1.5F * row > Settings.HEIGHT;
         for (int k = 0; k < 2; k++) {
-          String label = k == 0 ? (prob ? Math.round(sp.p * 100.0F) + "%" : null) : sp.win;
+          String label = k == 0 ? (prob ? Math.round(pv * 100.0F) + "%" : null) : sp.win;
           if (label == null) {
             continue;
           }
+          int n = at.rows++;
           float lx, ly;
           if (sp.card != null) {
             float up = AbstractCard.IMG_HEIGHT * sp.card.drawScale / 2.0F + 18.0F * s + n * row;
             double rad = Math.toRadians(sp.card.angle);
             lx = sp.card.current_x - (float) Math.sin(rad) * up;
             ly = sp.card.current_y + (float) Math.cos(rad) * up;
+          } else if (sp.target) {
+            // Inside the box, under its top edge: above it is the monster's intent.
+            lx = sp.cx;
+            ly = sp.cy + sp.h / 2.0F - 6.0F * s - row / 2.0F - n * row;
           } else {
             lx = sp.cx;
-            ly = sp.cy + sp.h / 2.0F + 20.0F * s + n * row;
+            ly = below ? sp.cy - sp.h / 2.0F - 20.0F * s - n * row : sp.cy + sp.h / 2.0F + 20.0F * s + n * row;
           }
           label(sb, font, label, lx, ly, k == 0 ? col : p.win, alpha);
-          n++;
         }
       }
     } catch (Throwable e) {
