@@ -94,7 +94,9 @@ STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pul
          "deck_intents": "playing",
          # The win rate if an option is taken (`sts_bridge.winif`; the mod's version 19 draws the marks' labels):
          # computed and shown at all, its colour (hex RRGGBB) and the determinized worlds each number averages over.
-         "win": True, "win_color": "6fc3ff", "win_worlds": 8}
+         # Off in this fork (the release's default is on): the user, 2026-12-04, wants the run's win probability in
+         # its own panel alone, not a second number on every mark; "win": true in the style file turns it on.
+         "win": False, "win_color": "6fc3ff", "win_worlds": 8}
 MOD_STYLE = ("color", "alt", "glow", "alt_glow", "pulse", "labels", "top_label")
 # What each style key takes (`Advisor._style` keeps the default for anything else: the file is edited by hand while
 # the game runs, and neither a typo nor a null may stop the display, let alone the run).
