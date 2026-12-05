@@ -32,6 +32,10 @@
 #   wrapped so a failure drops its key (python/sts_bridge/compare.py mod_fields compares them). Observation only.
 # - Advisor's version 19: the win rate if an option is taken (python/sts_bridge/winif.py): a mark's `win` text drawn as
 #   a second label above its probability's, in the style's `win` colour (blue); the panel's `win` segments in it too.
+# - Advisor's version 21 (a local addition): the key K (or F1) shows the list of the overlay's keys in the middle of
+#   the window (HudOverlay.renderKeys); the panels' titles name no key any more (the advisor's title line with three
+#   key hints ran past its box); H and P say what they did in a notice that fades. `selfsts.hints` and `selfsts.keys`
+#   report the suggestions' and the list's state.
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and

@@ -78,6 +78,8 @@ Please file issues if you encounter bugs or setup problems. I will try to help, 
   marked on the game's own UI (a glow behind the card, a reticle on the target, the map node, the reward) with its
   probability, and alternatives it rates at 10% or more are marked fainter. Press P again to hand the run back.
   `./play --advise` starts with you playing.
+- **The keys** (`K`, or F1): a list of all of them in the game window, each with what it does as things stand (this
+  fork's addition: the panels themselves name no key).
 
 ## What you need
 

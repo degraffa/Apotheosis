@@ -78,9 +78,12 @@ public class RngStatePatch {
    * probability's, and the colour {@code win}, blue by default; drawing only; 2026-12-04); 20 a card put back at a
    * hand selection returns to its place in the hand ({@link HandOrderPatch}: the one part that changes the game;
    * {@code hand_order} in {@code selfsts} says it is on, and the agent then follows a changed pick; a local
-   * addition, 2026-12-05).
+   * addition, 2026-12-05); 21 the list of keys ({@link Advisor#keys}: K or F1 shows it; the panels' titles name no
+   * key any more; the suggestions' key and the autoplay key say what they did in a notice that fades), and {@code
+   * hints} and {@code keys} in {@code selfsts} (whether the suggestions are shown, the list's rows as last drawn: a
+   * run's log then tells hints hidden by their key from hints the agent had none of; a local addition, 2026-12-05).
    */
-  public static final int VERSION = 20;
+  public static final int VERSION = 21;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     LinkedHashMap<String, Object> rng = new LinkedHashMap<>();
@@ -126,6 +129,8 @@ public class RngStatePatch {
     }
     mod.put("souls", SoulsReport.pending());
     mod.put("autoplay", Advisor.autoplay);
+    mod.put("hints", Advisor.hintsShown);  // (version 21: whether a run's log shows hints hidden by their key)
+    mod.put("keys", HudOverlay.keysDrawn);  // (version 21: the rows of the list of keys as last drawn, 0 when not shown)
     mod.put("idle", Advisor.idle());
     mod.put("played", Advisor.played());
     String shown = Advisor.shown();

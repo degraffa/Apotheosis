@@ -847,7 +847,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--panels", action=argparse.BooleanOptionalAction, default=True,
                     help="start with the advisor's list of options, the deck panel and the log panel shown (a local "
                          "addition); --no-panels starts with them hidden, the win-probability panel alone left: the "
-                         "keys O, C and L in the game window show each of them")
+                         "keys O, C and L in the game window show each of them (K lists the keys)")
     ap.add_argument("--win-opacity", type=opacity_spec, default=None, metavar="X",
                     help="how opaque the win-probability panel's box is, 0.1 to 1 (a local addition; default: the "
                          "release's 0.85). The panel fades further while the pointer is over it")
@@ -1051,7 +1051,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{f' and from {Path(v_model).name} at each turn of a fight' if v_model else ''}"
           f"{f' ({DEFAULT_V_NOTE})' if v_shown_default and DEFAULT_V_NOTE else ''}"
           f"{search_line(search) if search else ''}"
-          f"{', the advisor on (keys in the game window: P you play / the network plays, L the last rooms, C the deck)' if advisor else ''}"
+          f"{', the advisor on (K in the game window lists its keys: P you play / the network plays, H the suggestions, O the options, C the deck, L the last rooms)' if advisor else ''}"
           f"{', starting with you playing' if args.advise else ''}"
           + (f", full screen {full[0]}x{full[1]} (--no-fullscreen: a window)" if full else
              f", window {sized[0][0]}x{sized[0][1]}" + {"kept": " (kept from the last launch; --window WxH changes it)",

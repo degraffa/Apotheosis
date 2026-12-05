@@ -140,6 +140,42 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   private static int hintsKey = Input.Keys.H;
   static String hintsKeyName = "H";
   static volatile boolean hintsShown = !"off".equalsIgnoreCase(System.getProperty(HINTS_PROPERTY, "on"));
+  /**
+   * The key that lists this overlay's keys ({@code -Dselfsts.keys.key}, default {@code K}; F1 does the same) and
+   * whether the list is shown ({@link #keys}). The panels name no key of their own since version 21 (the user,
+   * 2026-12-05: the advisor's title line with its three key hints ran past its box; "we can remove button hints in
+   * general and just have one button the user can hit to check all keyboard shortcuts"). (A local addition to the
+   * released mod.)
+   */
+  public static final String KEYS_KEY_PROPERTY = "selfsts.keys.key";
+  private static int keysKey = Input.Keys.K;
+  static String keysKeyName = "K";
+  static volatile boolean keysShown;
+  /**
+   * What the suggestions' key or the autoplay key just did, shown for {@link #NOTICE_NANOS} in the middle of the
+   * window ({@link HudOverlay}; version 21): with the panels hidden and nothing marked at the moment, neither key
+   * changes anything else on the screen (the user, 2026-12-05: "hitting H doesnt work", at a screen the agent had no
+   * hint for).
+   */
+  private static volatile String notice;
+  private static volatile long noticeAt;
+  static final long NOTICE_NANOS = 1_700_000_000L;
+
+  private static void say(String text) {
+    notice = text;
+    noticeAt = System.nanoTime();
+  }
+
+  /** The notice to draw now, or null; {@link #noticeAlpha} fades it out over its last third. */
+  static String notice() {
+    String t = notice;
+    return t != null && System.nanoTime() - noticeAt <= NOTICE_NANOS ? t : null;
+  }
+
+  static float noticeAlpha() {
+    float left = 1.0F - (System.nanoTime() - noticeAt) / (float) NOTICE_NANOS;
+    return clamp(left * 3.0F, 0.0F, 1.0F);
+  }
 
   /** One recommended action. */
   static final class Mark {
@@ -265,6 +301,16 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         panelKeyName = k.trim();
       } else {
         System.err.println("selfsts advisor: unknown key " + k + ", using O");
+      }
+    }
+    k = System.getProperty(KEYS_KEY_PROPERTY);
+    if (k != null && !k.trim().isEmpty()) {
+      int code = Input.Keys.valueOf(k.trim());
+      if (code > 0) {
+        keysKey = code;
+        keysKeyName = k.trim();
+      } else {
+        System.err.println("selfsts advisor: unknown key " + k + ", using K");
       }
     }
   }
@@ -448,22 +494,39 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     if (!panelShown) {
       return out;
     }
+    // The title names no key (version 21: the list of keys has its own key, {@link #keys}); it says when the
+    // suggestions are hidden, which the panel's missing lines alone would not tell from a decision with none.
     HudOverlay.Line title = new HudOverlay.Line();
     title.texts.add(autoplay ? "Autoplay" : "You play");
     title.colors.add(autoplay ? "title" : "adv");
-    title.texts.add("   " + keyName + (autoplay ? ": take over" : ": autoplay"));
-    title.colors.add("dim");
-    if (!autoplay) {
-      title.texts.add("   " + hintsKeyName + (hintsShown ? ": hide hints" : ": show hints"));
+    if (!autoplay && !hintsShown) {
+      title.texts.add("   suggestions hidden");
       title.colors.add("dim");
     }
-    title.texts.add("   " + panelKeyName + ": hide this");
-    title.colors.add("dim");
     out.add(title);
     if (p.lines != null && p.auto == autoplay && (autoplay || hintsShown)) {
       out.addAll(p.lines);
     }
     return out;
+  }
+
+  /**
+   * The list of this overlay's keys while its key has it shown ({@link #keysShown}; drawn by {@link HudOverlay}): a
+   * row per key, its name and what it does as things stand. Null when the list is not shown or no agent feeds the
+   * advisor (the keys then do nothing).
+   */
+  static List<String[]> keys() {
+    if (!keysShown || latest == null || !live()) {
+      return null;
+    }
+    List<String[]> rows = new ArrayList<>();
+    rows.add(new String[] {hintsKeyName, hintsShown ? "Hide the suggestions" : "Show the suggestions"});
+    rows.add(new String[] {keyName, autoplay ? "Take the run over from the network" : "Hand the run to the network"});
+    rows.add(new String[] {panelKeyName, (panelShown ? "Hide" : "Show") + " the list of options"});
+    rows.add(new String[] {deckKeyName, (deckShown ? "Hide" : "Show") + " the deck"});
+    rows.add(new String[] {logKeyName, (logShown ? "Hide" : "Show") + " the log of the last rooms"});
+    rows.add(new String[] {keysKeyName, "Close this list"});
+    return rows;
   }
 
   /**
@@ -532,6 +595,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
           && CardCrawlGame.dungeon != null && AbstractDungeon.currMapNode != null;
       if (inRun && live() && Gdx.input.isKeyJustPressed(key)) {
         autoplay = !autoplay;
+        say(autoplay ? "The network plays" : "You play");
       }
       if (inRun && live() && Gdx.input.isKeyJustPressed(logKey)) {
         logShown = !logShown;
@@ -541,9 +605,13 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       }
       if (inRun && live() && Gdx.input.isKeyJustPressed(hintsKey)) {
         hintsShown = !hintsShown;
+        say(hintsShown ? "Suggestions shown" : "Suggestions hidden");
       }
       if (inRun && live() && Gdx.input.isKeyJustPressed(panelKey)) {
         panelShown = !panelShown;
+      }
+      if (inRun && live() && (Gdx.input.isKeyJustPressed(keysKey) || Gdx.input.isKeyJustPressed(Input.Keys.F1))) {
+        keysShown = !keysShown;
       }
       Payload p = latest;
       if (!inRun || p == null || !live() || p.marks.isEmpty() || p.auto || autoplay || !hintsShown) {

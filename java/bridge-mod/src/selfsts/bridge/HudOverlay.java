@@ -534,6 +534,7 @@ public class HudOverlay implements RenderSubscriber {
   }
 
   private void render(SpriteBatch sb) {
+    keysDrawn = 0;
     List<Line> lines = latest;
     List<Line> advLines = Advisor.panel();
     if ((lines == null && latestW == null && advLines == null) || CardCrawlGame.mode != CardCrawlGame.GameMode.GAMEPLAY
@@ -596,6 +597,81 @@ public class HudOverlay implements RenderSubscriber {
         e.printStackTrace();
       }
     }
+    // The list of keys over everything else, while its key has it shown; and what a key just did.
+    List<String[]> keys = Advisor.keys();
+    if (keys != null) {
+      renderKeys(sb, keys, header, text);
+    }
+    String notice = Advisor.notice();
+    if (notice != null) {
+      renderNotice(sb, notice, Advisor.noticeAlpha(), header);
+    }
+  }
+
+  /** A key's notice ({@link Advisor#notice}, version 21): one line in a box, in the window's upper middle, fading out. */
+  private void renderNotice(SpriteBatch sb, String notice, float alpha, BitmapFont header) {
+    float s = Settings.scale;
+    float k = s * FONT_SCALE;
+    float padX = 26.0F * k;
+    String t = drawable(header, notice);
+    float w = 2.0F * padX + FontHelper.getWidth(header, t, 1.0F);
+    float h = 60.0F * k;
+    float x = (Settings.WIDTH - w) / 2.0F;
+    float y = Settings.HEIGHT * 0.72F;
+    float edge = Math.min(32.0F * s, h / 2.0F);
+    sb.setColor(0.0F, 0.0F, 0.0F, 0.5F * alpha);
+    drawBox(sb, x + 9.0F * s, y - 14.0F * s, w, h, edge);
+    sb.setColor(1.0F, 1.0F, 1.0F, alpha);
+    drawBox(sb, x, y, w, h, edge);
+    scratch.set(Advisor.color());
+    scratch.a = alpha;
+    FontHelper.renderFontLeftTopAligned(sb, header, t, x + padX, y + h - 17.0F * k, scratch);
+  }
+
+  /** The rows of the list of keys drawn in the last frame (0: not shown; {@code selfsts.keys}, for the agent's log). */
+  static volatile int keysDrawn;
+
+  /**
+   * The list of keys ({@link Advisor#keys}, version 21) in the middle of the window: a title, then a row per key, its
+   * name in the advisor's colour in a column of its own and beside it what the key does as things stand. As wide as
+   * its longest row: nothing in it is cut.
+   */
+  private void renderKeys(SpriteBatch sb, List<String[]> rows, BitmapFont header, BitmapFont text) {
+    float s = Settings.scale;
+    float k = s * FONT_SCALE;
+    float padX = 26.0F * k;
+    float gap = 20.0F * k;
+    float lineH = 29.0F * k;
+    float titleH = 38.0F * k;
+    String title = "Keyboard shortcuts";
+    float keyW = 0.0F;
+    float textW = 0.0F;
+    for (String[] r : rows) {
+      keyW = Math.max(keyW, FontHelper.getWidth(header, drawable(header, r[0]), 1.0F));
+      textW = Math.max(textW, FontHelper.getWidth(text, drawable(text, r[1]), 1.0F));
+    }
+    float w = 2.0F * padX + Math.max(FontHelper.getWidth(header, title, 1.0F), keyW + gap + textW);
+    float h = 18.0F * k + titleH + rows.size() * lineH + 12.0F * k;
+    float x = (Settings.WIDTH - w) / 2.0F;
+    float y = (Settings.HEIGHT - h) / 2.0F + Settings.HEIGHT * 0.05F;
+    float edge = Math.min(32.0F * s, h / 2.0F);
+    sb.setColor(0.0F, 0.0F, 0.0F, 0.5F);
+    drawBox(sb, x + 9.0F * s, y - 14.0F * s, w, h, edge);
+    sb.setColor(1.0F, 1.0F, 1.0F, 1.0F);
+    drawBox(sb, x, y, w, h, edge);
+    drawBox(sb, x, y, w, h, edge);  // (twice: the tip's box is see-through, and this one stands over the game's cards)
+    float ty = y + h - 18.0F * k;
+    scratch.set(Settings.GOLD_COLOR);
+    FontHelper.renderFontLeftTopAligned(sb, header, title, x + padX, ty, scratch);
+    ty -= titleH;
+    for (String[] r : rows) {
+      scratch.set(Advisor.color());
+      FontHelper.renderFontLeftTopAligned(sb, header, drawable(header, r[0]), x + padX, ty, scratch);
+      scratch.set(Settings.CREAM_COLOR);
+      FontHelper.renderFontLeftTopAligned(sb, text, drawable(text, r[1]), x + padX + keyW + gap, ty, scratch);
+      ty -= lineH;
+    }
+    keysDrawn = rows.size();
   }
 
   /**
@@ -714,9 +790,8 @@ public class HudOverlay implements RenderSubscriber {
     if (lp.drawn.isEmpty()) {
       return;
     }
-    String hint = "   " + Advisor.logKeyName + ": hide";
-    float titleW = lp.title == null ? 0.0F
-        : FontHelper.getWidth(header, drawable(header, lp.title), 1.0F) + FontHelper.getWidth(text, hint, 1.0F);
+    // (The title names no key since version 21: Advisor.keys.)
+    float titleW = lp.title == null ? 0.0F : FontHelper.getWidth(header, drawable(header, lp.title), 1.0F);
     float winCol = lp.winW > 0.0F ? gap + lp.winW + lp.winGap + lp.changeW : 0.0F;
     float w = 2.0F * padX + Math.max(titleW, lp.floorW + gap + lp.roomW + gap + lp.textW + winCol);
     float h = 16.0F * k + titleH + lp.drawn.size() * lineH + 12.0F * k;
@@ -735,8 +810,6 @@ public class HudOverlay implements RenderSubscriber {
       scratch.set(Settings.GOLD_COLOR);
       String title = drawable(header, lp.title);
       FontHelper.renderFontLeftTopAligned(sb, header, title, x + padX, ty, scratch);
-      scratch.set(DIM);
-      FontHelper.renderFontLeftTopAligned(sb, text, hint, x + padX + FontHelper.getWidth(header, title, 1.0F), ty, scratch);
       ty -= titleH;
     }
     logDrawn = lp.drawn.size();
