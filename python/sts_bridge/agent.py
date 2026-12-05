@@ -61,6 +61,31 @@ REWARD_CLAIMS = ("GOLD", "STOLEN_GOLD", "POTION")
 ACT_GRACE = 30.0
 PEEK_SCREENS = frozenset({"MASTER_DECK_VIEW", "SETTINGS", "INPUT_SETTINGS", "GAME_DECK_VIEW", "DISCARD_VIEW",
                           "EXHAUST_VIEW", "MAP", "CARD_REWARD", "FTUE"})
+# Of those, the screens that only show something: no move can be made on them (`looking`).
+VIEW_SCREENS = frozenset({"MASTER_DECK_VIEW", "SETTINGS", "INPUT_SETTINGS", "GAME_DECK_VIEW", "DISCARD_VIEW", "EXHAUST_VIEW"})
+
+
+def looking(msg: dict | None) -> bool:
+    """Whether the game's message shows a screen the player opened, out of a fight, only to look at something: the
+    deck, the settings, or the map from a room that is not done. No move can be made there, and the screen hides the
+    room's own, so the message says nothing of what the human did in the room: no move is read from it.
+
+    CommunicationMod reports such a screen as ``screen_type`` NONE with no choices, which is also what the comparator
+    takes for a done room; a move whose effect its state does not show then explained the message. The user's run of
+    2026-12-05, floor 15: Smith cancelled at a campfire, then the deck opened; the agent read Recall (CommunicationMod
+    1.2.1 reports no keys), stood at a done campfire while the game still offered the three options, and lost track.
+    Rest at full HP and a boss relic's skip read the same way.
+
+    The map is such a screen when the room is not done: its nodes cannot be clicked, yet CommunicationMod lists them
+    as choices, so it read as the room's option and its Proceed (Recall and Proceed; an event's last option). At every
+    map the player can travel on the game's room phase is COMPLETE (an event's ``openMap`` sets it, an act's first
+    room is done), as all recorded runs show. In a fight the state under the screen is reported in full, and the
+    moves there are read as ever."""
+    gs = (msg or {}).get("game_state") or {}
+    phase, name = gs.get("room_phase"), gs.get("screen_name")
+    if phase == "COMBAT":
+        return False
+    return name in VIEW_SCREENS or (name == "MAP" and phase in ("INCOMPLETE", "EVENT"))
 
 # The bridge mod's first version with the HUD's overlay (java/bridge-mod HudOverlay); an older one
 # just drops the packets.
@@ -1114,6 +1139,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 continue
             if not idle(m):
                 continue  # the click still resolves (the monsters' turn): its state comes with a later message
+            if looking(m):
+                continue  # (as the pause loop: a screen opened to look at something says nothing of the step)
             if not differs_after(before, post, m):
                 return m
             told = False  # (the mark is the standing state's: sent again when the game is back there)
@@ -1419,6 +1446,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 continue
             if not idle(nxt):
                 continue  # a click still resolves: its state comes with a later message
+            if looking(nxt):
+                continue  # a screen opened to look at something: what was done in the room shows once it is closed
             found, drifted = [], []
             ended = None  # a hand selection's end: (its moves, how many of the env's own steps behind them were made too)
             if sel is not None:
