@@ -50,7 +50,8 @@ import java.util.List;
  * <p>The payload: {@code {"v": 1, "seq": n, "lines": [[[text, colour], ...], ...]}}, each line a list
  * of segments drawn left to right; the first line is the title. Colours: {@code title} and {@code
  * gold} ({@code Settings.GOLD_COLOR}), {@code text} ({@code CREAM_COLOR}), {@code good} ({@code
- * GREEN_TEXT_COLOR}), {@code bad} ({@code RED_TEXT_COLOR}), {@code dim} (grey). The fonts are the
+ * GREEN_TEXT_COLOR}), {@code bad} ({@code RED_TEXT_COLOR}), {@code dim} (grey), {@code adv} and {@code win} (the
+ * advisor's colour and its win rates': {@link Advisor#color}, {@link Advisor#winColor}). The fonts are the
  * tips' faces and styles ({@code FontHelper.tipHeaderFont}, {@code tipBodyFont}) at {@link
  * #FONT_SCALE} times their size, rasterized for the panel at that size ({@link #makeFonts}: the
  * tips' own fonts scaled up drew jagged; if making them fails, those scaled are the fallback, their
@@ -292,6 +293,8 @@ public class HudOverlay implements RenderSubscriber {
         return DIM;
       case "adv":
         return Advisor.color();
+      case "win":
+        return Advisor.winColor();
       default:
         return Settings.CREAM_COLOR;
     }

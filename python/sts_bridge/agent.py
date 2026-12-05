@@ -640,7 +640,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     move outside the env's rules explains, or that stays unexplained, is said on the panel (the agent has lost
     track: it follows no further, and reports when the run ends in the game)."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
-                          WIN_MOD_VERSION, autoplay,
+                          WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
                           extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps, with_autos)
     from .recent import Recent
     from .compare import card_costs, compare
@@ -691,6 +691,10 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     if adv is not None and wtrack is not None and LOG_MOD_VERSION <= mod.get("version", 1) < WIN_MOD_VERSION:
         link.log(f"the bridge mod is version {mod.get('version', 1)}: the log panel without each floor's win probability "
                  f"(it needs version {WIN_MOD_VERSION}: rebuild it with java/bridge-mod/build.sh); the run plays on")
+    if adv is not None and adv.win is not None and ADVISOR_MOD_VERSION <= mod.get("version", 1) < WINIF_MOD_VERSION:
+        link.log(f"the bridge mod is version {mod.get('version', 1)}: while you play, the win rate if an option is taken "
+                 f"shows in the advisor's panel alone, not on the marks (they need version {WINIF_MOD_VERSION}: rebuild it "
+                 "with java/bridge-mod/build.sh); the run plays on")
     if sh.character != "ironclad" and mod.get("version", 1) < CHARS_MOD_VERSION:
         link.log(f"the bridge mod is version {mod.get('version', 1)}: the stance, the orb slots, Mantra gained, the orbs "
                  f"channelled and the last card's type are not compared (version {CHARS_MOD_VERSION} reports them: rebuild "

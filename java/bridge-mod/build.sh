@@ -30,6 +30,8 @@
 # - RngStatePatch's version 18: the other characters' state CommunicationMod leaves out, in `selfsts` (the player's
 #   stance, its orb slots, Mantra gained, the orbs channelled this combat by id, the last card played's type), each read
 #   wrapped so a failure drops its key (python/sts_bridge/compare.py mod_fields compares them). Observation only.
+# - Advisor's version 19: the win rate if an option is taken (python/sts_bridge/winif.py): a mark's `win` text drawn as
+#   a second label above its probability's, in the style's `win` colour (blue); the panel's `win` segments in it too.
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and

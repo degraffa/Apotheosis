@@ -73,9 +73,11 @@ public class RngStatePatch {
    * 17 the log panel's win column (the payload's {@code w} on a row: the win probability at the floor's end and its
    * change; an older jar ignores it) and its width 600; 18 the other characters' state CommunicationMod leaves out
    * ({@link #characterState}: {@code stance}, {@code max_orbs}, {@code mantra_gained}, {@code channeled}, {@code
-   * last_card_type} in {@code selfsts}; observation only; the multi-character port's bridge, 2026-11-24).
+   * last_card_type} in {@code selfsts}; observation only; the multi-character port's bridge, 2026-11-24); 19 the win
+   * rate if an option is taken ({@link Advisor}: a mark's {@code win}, drawn as a second label above the
+   * probability's, and the colour {@code win}, blue by default; drawing only; 2026-12-04).
    */
-  public static final int VERSION = 18;
+  public static final int VERSION = 19;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     LinkedHashMap<String, Object> rng = new LinkedHashMap<>();

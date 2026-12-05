@@ -107,8 +107,9 @@ public class HudCheck {
         + "\"hi_text\":\"70%\",\"text\":\"62.5%\",\"label\":\"Win\"}}");
     send(port, "{\"adv\":{\"auto\":false,\"marks\":[{\"cmd\":\"end\"}]}}");  // no seq: malformed
     send(port, "{\"adv\":{\"seq\":7,\"auto\":false,\"screen\":\"NONE\",\"floor\":3,\"hand\":[\"a\",\"b\"],\"marks\":["
-        + "{\"cmd\":\"play 2 0\",\"p\":0.75,\"uuid\":\"b\"},{\"cmd\":\"end\",\"p\":0.25}],\"lines\":[[[\"Bash\",\"adv\"]]],"
-        + "\"style\":{\"color\":\"5cff7a\",\"labels\":false},\"lost\":true,\"log\":{\"rows\":[{\"f\":\"7\",\"room\":["
+        + "{\"cmd\":\"play 2 0\",\"p\":0.75,\"uuid\":\"b\",\"win\":\"91.3%\"},{\"cmd\":\"end\",\"p\":0.25,\"win\":[1]}],"
+        + "\"lines\":[[[\"Bash\",\"adv\"],[\" win 91.3%\",\"win\"]]],"
+        + "\"style\":{\"color\":\"5cff7a\",\"labels\":false,\"win\":\"3399ff\"},\"lost\":true,\"log\":{\"rows\":[{\"f\":\"7\",\"room\":["
         + "\"Campfire\",\"good\"],\"lines\":[[[\"Smith\",\"gold\"],[\". Upgraded: Bash -> Bash+\",\"text\"]]],\"new\":true,\"w\":[\"94.8%\",\"+9.8\",\"good\"]}],"
         + "\"max_lines\":5},\"deck\":{\"scale\":0.8,\"sort\":\"type\",\"title\":\"Cards\",\"rows\":5}}}");
     String got = await(3.0, "lines");
@@ -121,7 +122,8 @@ public class HudCheck {
     boolean ok = got != null && got.equals("self-sts|title\nFight win |text;87%|good\n")
         && deck == null && badWin
         && "Win 62.5% [40%, 70%] 1:0.5,2:0.625".equals(gotW)
-        && ("7 advise NONE floor=3 hand=2 | play 2 0 0.75 b; end 0.25; | lines=1 color=5cff7aff labels=false lost log=1"
+        && ("7 advise NONE floor=3 hand=2 | play 2 0 0.75 b win=91.3%; end 0.25; | lines=1 color=5cff7aff labels=false"
+            + " win=3399ffff lost log=1"
             + " deck[scale=0.8..0.76 sort=type upgraded=bold title=Cards rows=5 rare=f1d27c uncommon=9fd4ee intents=playing]").equals(gotA)
         && "Last rooms max=5\n7 Campfire* [94.8% +9.8] | Smith. Upgraded: Bash -> Bash+".equals(Advisor.latestLogText())
         && HudOverlay.malformedCount() == 4;

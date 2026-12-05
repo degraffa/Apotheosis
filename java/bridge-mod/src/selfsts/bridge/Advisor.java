@@ -62,7 +62,7 @@ import java.util.List;
  * never sees the flag move).
  *
  * <p><b>The recommendation.</b> The agent sends, on the overlay's port ({@link HudOverlay}), {@code {"adv": {"seq",
- * "auto", "lost", "screen", "floor", "hand", "marks": [{"cmd", "p", "uuid"}], "lines", "style"}}}: each mark is the
+ * "auto", "lost", "screen", "floor", "hand", "marks": [{"cmd", "p", "uuid", "win"}], "lines", "style"}}}: each mark is the
  * CommunicationMod command autoplay would send for an action ({@code play 3 1}, {@code end}, {@code choose 2}, {@code
  * proceed}, {@code return}, {@code potion use 0 1}) with the policy's probability {@code p}; the first is the
  * network's choice. The mod resolves each command to the thing a click would hit, as CommunicationMod's {@code
@@ -82,6 +82,11 @@ import java.util.List;
  * <p><b>The deck panel</b> (version 15; {@link DeckPanel}): the payload's {@code deck} says how to draw the player's
  * cards by name, which {@link HudOverlay} reads from the game's piles; a third key ({@code -Dselfsts.deck.key},
  * default {@code C}) hides and shows it.
+ *
+ * <p><b>The win rate if an option is taken</b> (version 19; the agent's side is python/sts_bridge/winif.py): a mark's
+ * {@code win}, a short text ({@code 91.3%}) the agent adds to the payload a moment after the mark itself (the same
+ * {@code seq}: nothing fades in again), drawn as a second label above the probability's, in the style's {@code win}
+ * colour (blue by default); the panel's segments of colour {@code win} are drawn in it too ({@link #winColor}).
  *
  * <p><b>Render- and input-only.</b> Nothing of the game's is written: the hotkey flips this class's flag, the
  * drawing reads hitboxes and card positions. A failure turns the advisor's drawing off for the run.
@@ -124,6 +129,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     String cmd;
     float p = -1.0F;
     String uuid;
+    /** The win rate if the action is taken, as text (version 19), or null: not known (yet). */
+    String win;
   }
 
   /** The agent's payload ({@code adv}), immutable once parsed. */
@@ -143,6 +150,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     DeckPanel.Style deck;
     final Color color = new Color(0.36F, 1.0F, 0.48F, 1.0F);
     final Color alt = new Color(0.36F, 1.0F, 0.48F, 1.0F);
+    /** The colour of the win rate if an option is taken (the marks' second label, the panel's {@code win} segments). */
+    final Color win = new Color(0.435F, 0.765F, 1.0F, 1.0F);
     float glow = 1.0F;
     float altGlow = 0.45F;
     float pulse = 1.6F;
@@ -157,6 +166,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     int rank;
     boolean target;
     float p;
+    String win;
   }
 
   /** The cards used so far ({@link #receiveCardUsed}): how many, and the uuids of the last {@link #USED_KEPT}. */
@@ -258,13 +268,16 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       return null;
     }
     StringBuilder b = new StringBuilder();
+    boolean wins = false;
     b.append(p.seq).append(' ').append(p.auto ? "auto" : "advise").append(' ').append(p.screen).append(" floor=").append(p.floor)
         .append(" hand=").append(p.hand == null ? -1 : p.hand.size()).append(" |");
     for (Mark m : p.marks) {
-      b.append(' ').append(m.cmd).append(' ').append(m.p).append(m.uuid == null ? "" : " " + m.uuid).append(';');
+      b.append(' ').append(m.cmd).append(' ').append(m.p).append(m.uuid == null ? "" : " " + m.uuid)
+          .append(m.win == null ? "" : " win=" + m.win).append(';');
+      wins |= m.win != null;
     }
     b.append(" | lines=").append(p.lines == null ? 0 : p.lines.size()).append(" color=").append(p.color.toString())
-        .append(" labels=").append(p.labels).append(p.lost ? " lost" : "")
+        .append(" labels=").append(p.labels).append(wins ? " win=" + p.win.toString() : "").append(p.lost ? " lost" : "")
         .append(p.log == null ? "" : " log=" + p.log.rows.size())
         .append(p.deck == null ? "" : " deck[" + p.deck.describe() + "]");
     return b.toString();
@@ -307,6 +320,10 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
           if (mo.has("uuid")) {
             m.uuid = mo.get("uuid").getAsString();
           }
+          if (mo.has("win") && mo.get("win").isJsonPrimitive()) {  // (anything else costs the mark its win alone)
+            String w = mo.get("win").getAsString();
+            m.win = w.isEmpty() || w.length() > 12 ? null : w;
+          }
           p.marks.add(m);
         }
       }
@@ -325,6 +342,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
           p.color.set(Color.valueOf(s.get("color").getAsString()));
         }
         p.alt.set(s.has("alt") ? Color.valueOf(s.get("alt").getAsString()) : p.color);
+        if (s.has("win")) {
+          p.win.set(Color.valueOf(s.get("win").getAsString()));
+        }
         if (s.has("glow")) {
           p.glow = clamp(s.get("glow").getAsFloat(), 0.0F, 3.0F);
         }
@@ -357,6 +377,14 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   static Color color() {
     Payload p = latest;
     return p == null ? Settings.GREEN_TEXT_COLOR : p.color;
+  }
+
+  private static final Color WIN = new Color(0.435F, 0.765F, 1.0F, 1.0F);
+
+  /** The colour of the win rate if an option is taken (the panel's {@code win} segments). */
+  static Color winColor() {
+    Payload p = latest;
+    return p == null ? WIN : p.win;
   }
 
   /** Whether an agent that knows the advisor is feeding the overlay (a payload within {@link #STALE_NANOS}). */
@@ -616,6 +644,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     s.card = c;
     s.rank = rank;
     s.p = m.p;
+    s.win = m.win;
     spots.add(s);
     Spot had = cardSpots.get(c);
     if (had == null || rank < had.rank) {
@@ -632,6 +661,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     s.rank = rank;
     s.target = target;
     s.p = m.p;
+    s.win = target ? null : m.win;
     spots.add(s);
   }
 
@@ -889,22 +919,34 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
           float off = (sp.rank == 0 ? 3.0F * breathe : 0.0F) * s - 4.0F * s;
           reticle(sb, sp.cx, sp.cy, sp.w, sp.h, off, col, strength);
         }
-        if (sp.target || !p.labels || sp.p < 0.0F || (sp.rank == 0 && !p.topLabel)) {
+        // The labels, stacked upward from the mark: the policy's probability, then the win rate if the action is
+        // taken (it arrives a moment later, so it is the upper one: the probability never moves).
+        boolean prob = sp.p >= 0.0F && !(sp.rank == 0 && !p.topLabel);
+        if (sp.target || !p.labels || (!prob && sp.win == null)) {
           continue;
         }
-        String label = Math.round(sp.p * 100.0F) + "%";
         BitmapFont font = sp.rank == 0 ? header : text;
-        float lx, ly;
-        if (sp.card != null) {
-          float up = AbstractCard.IMG_HEIGHT * sp.card.drawScale / 2.0F + 18.0F * s;
-          double rad = Math.toRadians(sp.card.angle);
-          lx = sp.card.current_x - (float) Math.sin(rad) * up;
-          ly = sp.card.current_y + (float) Math.cos(rad) * up;
-        } else {
-          lx = sp.cx;
-          ly = sp.cy + sp.h / 2.0F + 20.0F * s;
+        float row = font.getCapHeight() + 14.0F * s;
+        float alpha = sp.rank == 0 ? a : 0.8F * a;
+        int n = 0;
+        for (int k = 0; k < 2; k++) {
+          String label = k == 0 ? (prob ? Math.round(sp.p * 100.0F) + "%" : null) : sp.win;
+          if (label == null) {
+            continue;
+          }
+          float lx, ly;
+          if (sp.card != null) {
+            float up = AbstractCard.IMG_HEIGHT * sp.card.drawScale / 2.0F + 18.0F * s + n * row;
+            double rad = Math.toRadians(sp.card.angle);
+            lx = sp.card.current_x - (float) Math.sin(rad) * up;
+            ly = sp.card.current_y + (float) Math.cos(rad) * up;
+          } else {
+            lx = sp.cx;
+            ly = sp.cy + sp.h / 2.0F + 20.0F * s + n * row;
+          }
+          label(sb, font, label, lx, ly, k == 0 ? col : p.win, alpha);
+          n++;
         }
-        label(sb, font, label, lx, ly, col, sp.rank == 0 ? a : 0.8F * a);
       }
     } catch (Throwable e) {
       broken = true;

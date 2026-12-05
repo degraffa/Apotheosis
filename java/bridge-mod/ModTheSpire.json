@@ -2,8 +2,8 @@
   "modid": "selfstsbridge",
   "name": "self-sts bridge",
   "author_list": ["self-sts"],
-  "description": "Adds the run's RNG streams, playtime, final-act fields and the player's stance and orb counters to CommunicationMod's state (the golden test's shadow engine), and makes CommunicationMod's targeted play and potion commands turn the player while Surrounded, as the game's own clicks do. Draws the self-sts agent's stats and its predicted win probability at each map screen in small panels (render-only, when the bridge passes -Dselfsts.hud.port). The advisor: a key (P) hands the run from the agent to the player and back, and while the player plays the agent's choice is marked on the game's own UI (drawing and one key only; nothing of the game's is changed). A log panel (L hides it) lists what happened in the last rooms. A deck panel (C hides it) lists the player's cards by name. Opens Secret Portal's 800-second playtime gate when the bridge passes -Dselfsts.portal=open (the simulator's convention).",
-  "version": "0.16.0",
+  "description": "Adds the run's RNG streams, playtime, final-act fields and the player's stance and orb counters to CommunicationMod's state (the golden test's shadow engine), and makes CommunicationMod's targeted play and potion commands turn the player while Surrounded, as the game's own clicks do. Draws the self-sts agent's stats and its predicted win probability at each map screen in small panels (render-only, when the bridge passes -Dselfsts.hud.port). The advisor: a key (P) hands the run from the agent to the player and back, and while the player plays the agent's choice is marked on the game's own UI with its probability and the estimated win rate if it is taken (drawing and one key only; nothing of the game's is changed). A log panel (L hides it) lists what happened in the last rooms. A deck panel (C hides it) lists the player's cards by name. Opens Secret Portal's 800-second playtime gate when the bridge passes -Dselfsts.portal=open (the simulator's convention).",
+  "version": "0.17.0",
   "sts_version": "12-13-2020",
   "mts_version": "3.30.0",
   "dependencies": ["basemod", "CommunicationMod"]

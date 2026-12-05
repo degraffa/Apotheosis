@@ -41,7 +41,17 @@ the top in an event with a picture (its text stands on the right). The mod reads
 payload's ``deck`` only says how to draw it. With it the win-probability panel and the advisor's moved to the left,
 under the log panel (the mod's `HudOverlay`).
 
-``advisor.ndjson`` records each recommendation and what the human then played.
+**The win rate if an option is taken** (`sts_bridge.winif`; the user, 2026-12-04: a streamer's ask): beside each
+option's probability, the estimated probability that the run kills the Heart if the human takes that option and the
+network plays on from there: a mark's second label and the panel line's ``win 91.3%``, in blue (the style's
+``win_color``; the mod's version 19). It needs the display's two networks (``job["w_model"]`` and ``job["v_model"]``:
+the default run's), is computed in `winif`'s worker processes after the recommendation is on screen, and arrives a
+moment later in the same payload (the same ``seq``: the marks do not fade in again). The style's ``win`` turns it off,
+``win_worlds`` sets the worlds it averages over. The recommendation stays the network's own choice: where a number says
+another option is better, both are shown as they are.
+
+``advisor.ndjson`` records each recommendation (each option's ``win`` when it arrived in time) and what the human then
+played.
 """
 
 from __future__ import annotations
@@ -81,14 +91,17 @@ STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pul
          # intent under it covered).
          "deck": True, "deck_scale": 0.9, "deck_min_scale": 0.76, "deck_sort": "rarity", "deck_upgraded": "bold",
          "deck_rare": "f1d27c", "deck_uncommon": "9fd4ee", "deck_title": "Deck", "deck_rows": 0,
-         "deck_intents": "playing"}
+         "deck_intents": "playing",
+         # The win rate if an option is taken (`sts_bridge.winif`; the mod's version 19 draws the marks' labels):
+         # computed and shown at all, its colour (hex RRGGBB) and the determinized worlds each number averages over.
+         "win": True, "win_color": "6fc3ff", "win_worlds": 8}
 MOD_STYLE = ("color", "alt", "glow", "alt_glow", "pulse", "labels", "top_label")
 # What each style key takes (`Advisor._style` keeps the default for anything else: the file is edited by hand while
 # the game runs, and neither a typo nor a null may stop the display, let alone the run).
-_KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "lines", "log", "log_on_screens", "deck")},
+_KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "lines", "log", "log_on_screens", "deck", "win")},
           **{k: ("number", "a number") for k in ("glow", "alt_glow", "pulse", "min_p", "max_marks", "log_lines", "log_width",
-                                                 "deck_scale", "deck_min_scale", "deck_rows")},
-          **{k: ("hex", "six hex digits (RRGGBB)") for k in ("color", "alt", "deck_rare", "deck_uncommon")},
+                                                 "deck_scale", "deck_min_scale", "deck_rows", "win_worlds")},
+          **{k: ("hex", "six hex digits (RRGGBB)") for k in ("color", "alt", "deck_rare", "deck_uncommon", "win_color")},
           "log_title": ("text", "text or null"), "log_y": ("fraction", "a number or null"),
           "deck_title": ("text", "text or null"),
           "deck_sort": ("choice", '"rarity", "name" or "type"', ("rarity", "name", "type")),
@@ -119,6 +132,9 @@ LOG_MOD_VERSION = 14
 DECK_MOD_VERSION = 15
 # The bridge mod's version that draws the log panel's win column (an older one ignores a row's ``w``).
 WIN_MOD_VERSION = 17
+# The bridge mod's version that draws a mark's win label and knows the colour ``win`` (an older one ignores a mark's
+# ``win`` and draws the panel's ``win`` segments in the text's colour).
+WINIF_MOD_VERSION = 19
 # The largest payload sent (bytes): macOS refuses a UDP datagram past 9,216 (net.inet.udp.maxdgram), and `hud.Sender`
 # swallows the refusal, so a payload past it would silently never arrive.
 MAX_DATAGRAM = 8000
@@ -367,10 +383,12 @@ def pct(p: float) -> str:
 
 class Advisor:
     """The agent's side of the advisor's display (module docs). ``net``: the policy's numpy network (None: no
-    recommendation, the mode line alone); ``take``: the bridge's free-kill take on the recommendation."""
+    recommendation, the mode line alone); ``take``: the bridge's free-kill take on the recommendation; ``win``: what
+    `winif`'s workers load (``model``, ``w_model``, ``v_model``, ``take``; for tests ``policy`` and ``values``
+    ``"simple"``, ``procs``), or None: no win rates."""
 
     def __init__(self, port: int | None, net=None, take: bool = False, out: Path | None = None, log=None,
-                 style_path: str | Path | None = None):
+                 style_path: str | Path | None = None, win: dict | None = None):
         self.sender = Sender(port) if port else None
         self.net, self.take = net, take
         self.log = log or (lambda m: None)
@@ -390,6 +408,14 @@ class Advisor:
         self.rec: dict | None = None  # the recommendation at the current decision
         self.log_rows: list[dict] = []  # the log panel's rows (`rooms`)
         self.followed = [0, 0]  # the human's choices that were the network's, and all of them
+        # The win rates (`winif`): the workers' init, their client (started at the first recommendation), and whether
+        # a failure turned them off for the run.
+        self.win = dict(win) if win else None
+        self.win_out = Path(out) if out else None
+        self.win_client = None
+        self.win_off = False
+        self.win_said = False
+        self.win_errors: set[str] = set()  # the workers' errors already said in the log (each once, a handful at most)
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._loop, name="advisor", daemon=True)
@@ -428,7 +454,7 @@ class Advisor:
     def _dress(self) -> None:
         """The payload on show in the current style, with the log panel's rows (the lock held)."""
         adv = self.last["adv"]
-        adv["style"] = {k: self.style[k] for k in MOD_STYLE}
+        adv["style"] = {**{k: self.style[k] for k in MOD_STYLE}, "win": self.style["win_color"]}
         adv.pop("deck", None)
         if self.style["deck"]:
             # How to draw the deck panel: the mod reads the cards from the game's piles itself.
@@ -509,7 +535,102 @@ class Advisor:
                 **({"hand": hand} if gs.get("combat_state") else {}),
                 "marks": rec["marks"] if rec else [], **({"lines": rec["lines"]} if rec and rec["lines"] else {})}
         self._send(body)
+        if rec is not None:
+            rec["seq"] = self.seq
+            self._win_start(sh, rec)
         return rec
+
+    # ---- the win rate if an option is taken (`sts_bridge.winif`) --------------------------------
+    def _win_start(self, sh, rec: dict) -> None:
+        """Starts the estimate of ``rec``'s options in the workers (started here the first time): its numbers arrive
+        at `_wins`. Never raises: a failure turns the win rates off for the run."""
+        if self.win is None or self.win_off or not self.style["win"] or not rec["options"]:
+            return
+        try:
+            from . import winif
+            from .estimate import goal_of, snapshot
+
+            if self.win_client is None:
+                init = {k: v for k, v in self.win.items() if k != "procs"}
+                n = int(self.win.get("procs") or winif.procs())
+                self.win_client = winif.Client(
+                    {**init, "cfg": sh.cfg, "seed": sh.seed_u64, "goal": goal_of(sh.stop, sh.final_act)}, n, self._wins,
+                    self.win_out / "advisor_win_workers.log" if self.win_out else None)
+                self.log(f"advisor: the win rate if an option is taken: {n} worker process{'es' if n != 1 else ''}, "
+                         f"{int(self.style['win_worlds'])} worlds an option (sts_bridge.winif)")
+            worlds = max(1, min(64, int(self.style["win_worlds"])))
+            snap = snapshot(sh, [list(r) for r in sh.rng_sets])
+            # (`_wins` reads the job's id under the lock: a job that came back at once finds it there. `submit` only
+            # queues the job: nothing here waits on a worker.)
+            with self.lock:
+                rec["win_job"] = self.win_client.submit(snap, [o["action"] for o in rec["options"]],
+                                                        winif.world_seeds(0, rec["decision"], worlds))
+        except BaseException as e:  # noqa: BLE001 - the display must never stop the run (a Rust panic neither)
+            from .estimate import recoverable
+
+            if not recoverable(e):
+                raise
+            self.win_off = True
+            self.log(f"advisor: no win rates this run ({type(e).__name__}: {e})")
+
+    def _wins(self, jid: int, done: dict) -> None:
+        """An estimate's numbers (`winif.Client`'s reader thread): written into the recommendation they belong to, if
+        it is still the one on show, and sent in its payload (the same ``seq``)."""
+        try:
+            from .winif import pct as win_pct
+
+            with self.lock:
+                rec = self.rec
+                if rec is None or rec.get("win_job") != jid or self.last is None or self.last["adv"].get("seq") != rec.get("seq"):
+                    return
+                rec["win_seconds"] = done.get("seconds")
+                got = False
+                for o in rec["options"]:
+                    w = (done.get("wins") or {}).get(o["action"]) or {}
+                    if w.get("p") is not None:
+                        o["win"], o["win_n"], got = round(float(w["p"]), 4), int(w["n"]), True
+                if not self.win_said:
+                    self.win_said = True
+                    self.log(f"advisor: the first win rates took {done.get('seconds')} s" + ("" if got else " and gave none"))
+                for e in done.get("errors") or []:
+                    if e not in self.win_errors and len(self.win_errors) < 5:
+                        self.win_errors.add(e)
+                        self.log(f"advisor: win rates at decision {rec['decision']}: {e}")
+                if not got:
+                    return
+                wins = {o["action"]: win_pct(o["win"]) for o in rec["options"] if o.get("win") is not None}
+                for m, a in zip(rec["marks"], rec["mark_actions"]):
+                    if a in wins:
+                        m["win"] = wins[a]
+                rec["lines"] = self._lines(rec)
+                adv = self.last["adv"]
+                adv["marks"] = rec["marks"]
+                if rec["lines"]:
+                    adv["lines"] = rec["lines"]
+                self._dress()
+                if self.sender is not None:
+                    self.sender.send(self.last)
+        except Exception as e:  # noqa: BLE001 - the display must never stop the run (nor kill the reader thread)
+            self.log(f"advisor: a win rate was not shown ({type(e).__name__}: {e})")
+
+    def _lines(self, rec: dict) -> list:
+        """The panel's lines of a recommendation: the choice, then up to two alternatives, each with the policy's
+        probability and, once it is known, the win rate if it is taken (the colour ``win``)."""
+        lines = []
+        if not self.style["lines"]:
+            return lines
+        from .winif import pct as win_pct
+
+        for o, (rank, text) in zip(rec["options"], rec["shown"]):
+            if rank >= 3:
+                continue
+            line = [["" if rank == 0 else "or ", "dim"], [o["label"], "adv" if rank == 0 else "text"], [f"  {text}", "dim"]]
+            if o.get("win") is not None:
+                line.append([f"   win {win_pct(o['win'])}", "win"])
+            lines.append(line)
+        if rec.get("free_kill") and lines:
+            lines[0].append(["  (free kill)", "dim"])
+        return lines
 
     def _recommend(self, sh, gs: dict, kind: str, cands, command, eng) -> dict | None:
         if self.net is None or not cands:
@@ -531,13 +652,14 @@ class Advisor:
                          and p[a] >= float(self.style["min_p"])]
         order = order[: max(1, int(self.style["max_marks"]))]
         hand = (gs.get("combat_state") or {}).get("hand") or []
-        marks, lines, options = [], [], []
+        marks, mark_actions, options, shown = [], [], [], []
         for rank, a in enumerate(order):
             x = inputs.get(a)
             if x is None:
                 continue
             label = describe(x, kind, gs, eng)
             options.append({"action": a, "input": x, "p": round(float(p[a]), 4), "label": label})
+            shown.append((rank, pct(p[a])))
             cmd = command(x)
             if cmd:
                 mark = {"cmd": cmd, "p": round(float(p[a]), 3)}
@@ -545,13 +667,13 @@ class Advisor:
                 if tok[0] == "play" and int(tok[1]) < len(hand) and hand[int(tok[1])].get("uuid"):
                     mark["uuid"] = hand[int(tok[1])]["uuid"]
                 marks.append(mark)
-            if self.style["lines"] and rank < 3:
-                lines.append([["" if rank == 0 else "or ", "dim"], [label, "adv" if rank == 0 else "text"],
-                              [f"  {pct(p[a])}", "dim"]])
-        if top != net_top and lines:
-            lines[0].append(["  (free kill)", "dim"])
-        return {"decision": len(sh.actions), "kind": kind, "floor": gs.get("floor"), "top": top, "options": options,
-                "marks": marks, "lines": lines}
+                mark_actions.append(a)
+        # (``mark_actions``: each mark's option, and ``shown``: each option's rank among the policy's choices and its
+        # percent as text, for the lines made again when the win rates arrive: `_wins`, `_lines`.)
+        rec = {"decision": len(sh.actions), "kind": kind, "floor": gs.get("floor"), "top": top, "options": options,
+               "marks": marks, "mark_actions": mark_actions, "shown": shown, "free_kill": top != net_top}
+        rec["lines"] = self._lines(rec)
+        return rec
 
     def forced(self, msg: dict, cmd: str, label: str) -> None:
         """The env's own next step left for the human to click (a forced END TURN: `agent._play`'s ``hold_end``): the
@@ -593,10 +715,37 @@ class Advisor:
     def close(self) -> None:
         self.stop.set()
         self.thread.join(timeout=2.0)
+        if self.win_client is not None:
+            try:
+                self.win_client.close()
+            except Exception:  # noqa: BLE001
+                pass
         if self.sender is not None:
             self.sender.close()
         if self.records is not None:
             self.records.close()
+
+
+def win_of(job: dict, net) -> dict | None:
+    """What `winif`'s workers load for the job's advisor (`Advisor`'s ``win``), or None: no win rates. They need the
+    policy's export and the display's two networks (``w_model`` at map screens, ``v_model`` at a fight's turn
+    starts: launch's default run has both), each the kind of export the display takes it for (`wtrack.refusal`);
+    ``job["advisor_win"]`` gives the dict itself (tests: stand-ins), or False: off."""
+    given = job.get("advisor_win")
+    if given is False or net is None:
+        return None
+    if isinstance(given, dict):
+        return dict(given)
+    if not (job.get("model") and job.get("w_model") and job.get("v_model")):
+        return None
+    # The display's own test of what each network is (a W fit's export for the map screens, a win-probability V's for
+    # the turn starts): the workers would load anything, and a policy's own W is no probability.
+    from .wtrack import refusal
+
+    if refusal(job["w_model"], "map_screen") is not None or refusal(job["v_model"], "turn_start") is not None:
+        return None
+    return {"model": str(job["model"]), "w_model": str(job["w_model"]), "v_model": str(job["v_model"]),
+            "take": bool(job.get("take_free_kills"))}
 
 
 def from_job(job: dict, net, link) -> Advisor | None:
@@ -604,4 +753,4 @@ def from_job(job: dict, net, link) -> Advisor | None:
     if not job.get("advisor"):
         return None
     return Advisor(job.get("advisor_port"), net=net, take=bool(job.get("take_free_kills")), out=Path(job["out"]),
-                   log=link.log, style_path=job.get("advisor_style"))
+                   log=link.log, style_path=job.get("advisor_style"), win=win_of(job, net))
