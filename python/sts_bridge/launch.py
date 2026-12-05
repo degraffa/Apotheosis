@@ -604,7 +604,8 @@ def opacity_spec(text: str) -> float:
 
 
 def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open_portal: bool = False,
-                autoplay: bool = True, panels: bool = True, win_opacity: float | None = None) -> list[str]:
+                autoplay: bool = True, panels: bool = True, win_opacity: float | None = None,
+                hand_order: bool = True) -> list[str]:
     """The game's JVM command: the game's own Java by its path, ModTheSpire's jar and the launcher's on the class path,
     and the launcher (`LAUNCH_CLASS`) told where the game's jar and the game folder's ``mods/`` are: it sets
     ModTheSpire's ``Loader.STS_JAR`` and ``Loader.MOD_DIR`` and calls ``Loader.main`` with the arguments after
@@ -613,7 +614,9 @@ def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open
     gate open (``open_portal``: the bridge mod's `PortalGatePatch`, version 8), and the run starting with the
     human playing (``autoplay`` off: the bridge mod's `Advisor`, version 13; ``--advise``). ``panels`` off: the
     advisor's own panel, the deck's and the log's start hidden (the mod's keys O, C and L show them; a local
-    addition, as ``win_opacity``: the win-probability panel's box, 0.1 to 1). Every path by `jvm_path`
+    addition, as ``win_opacity``: the win-probability panel's box, 0.1 to 1; ``hand_order`` off: a card put back at
+    a hand selection goes to the end of the hand, as in the unmodded game: the mod's `HandOrderPatch`, version 20).
+    Every path by `jvm_path`
     (ValueError where Windows' Java cannot read one; the paths exist by then: `gamedir.prepare` ran). On Windows also
     ``-Dfile.encoding=UTF-8``: CommunicationMod writes the game's state to the agent in the JVM's default charset
     (``String.getBytes()``), which is UTF-8 on macOS and Linux and the system's code page on Windows, while the agent
@@ -630,6 +633,7 @@ def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open
         *([] if autoplay else ["-Dselfsts.autoplay=off"]),
         *([] if panels else ["-Dselfsts.panel=off", "-Dselfsts.deck=off", "-Dselfsts.log=off"]),
         *([] if win_opacity is None else [f"-Dselfsts.win.opacity={win_opacity:g}"]),
+        *([] if hand_order else ["-Dselfsts.hand.order=vanilla"]),
         "-cp",
         f"{jvm_path(files.modthespire)}{os.pathsep}{jvm_path(files.launcher)}",
         LAUNCH_CLASS,
@@ -850,6 +854,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--auto-pickup", action=argparse.BooleanOptionalAction, default=False,
                     help="while you play, take a reward screen's gold and potions by itself as the screen opens (the "
                          "release's behaviour). Default off (a local change): the item is marked and yours to click")
+    ap.add_argument("--keep-hand-order", action=argparse.BooleanOptionalAction, default=True,
+                    help="a card you put back at a hand selection (exhaust, discard, upgrade...) returns to the place "
+                         "it was picked from, so the advisor can follow a changed pick (a local change, and the one "
+                         "place the mod changes the game: unmodded, the card goes to the end of the hand). "
+                         "--no-keep-hand-order: the game's own order; a pick is then final for the advisor (only "
+                         "the same card picked again is followed)")
     ap.add_argument("--auto-steps", action=argparse.BooleanOptionalAction, default=False,
                     help="while you play, make every other step the simulator takes by itself for you (a hand "
                          "selection's confirm, a chest's opening, Match and Keep's picks: the release's behaviour). "
@@ -1023,7 +1033,7 @@ def main(argv: list[str] | None = None) -> int:
     env["PYTHONPATH"] = str(root / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     try:
         cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, panels=args.panels,
-                          win_opacity=args.win_opacity)
+                          win_opacity=args.win_opacity, hand_order=args.keep_hand_order)
     except ValueError as e:
         print(f"[launch] {e}", flush=True)
         return 2

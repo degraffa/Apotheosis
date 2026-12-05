@@ -697,6 +697,8 @@ class FakeGame:
             if node is not None:
                 mod["node"] = list(node)
             mod["played"] = {"n": len(self.played), "last": self.played[-12:]}  # the cards used (its `Advisor.played`)
+            if self.mod >= 20:
+                mod["hand_order"] = True  # the bridge mod's HandOrderPatch: a card put back returns to its place
             if self.mod >= 14 and self.ep.kind == "COMBAT_REWARD":
                 # The bridge mod's reward cards (its `RngStatePatch.rewardCards`): what each card reward holds.
                 eng = self.state()

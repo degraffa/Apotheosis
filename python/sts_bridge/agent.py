@@ -645,7 +645,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     move outside the env's rules explains, or that stays unexplained, is said on the panel (the agent has lost
     track: it follows no further, and reports when the run ends in the game)."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
-                          WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
+                          WIN_MOD_VERSION, WINIF_MOD_VERSION, Ahead, Selection, autoplay,
                           extra_diffs, forced_run, hinted, hinted_pair, idle, moves, pct, same_state, two_steps,
                           with_autos)
     from .recent import Recent
@@ -1021,8 +1021,11 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         followed from here). On a selection screen a state that is neither is waited on while the screen stays up:
         the picked card was put back. It is marked to be picked again, the one pick that can be followed: the env
         has taken it, and the real game puts a card that is put back at the end of the hand (seen in V2.3.4,
-        2026-12-04), an order of the hand no engine input leads to, so not even an env that had waited could follow
-        another card."""
+        2026-12-04), an order of the hand no engine input leads to. A hand selection's confirm comes here only
+        where its pick was taken as it was made: with a bridge mod that keeps the hand's order (version 20) the
+        picks are held until the selection ends (`advise`, `advisor.Selection`) and any of them can be changed, so
+        this is an older mod's case, ``--no-keep-hand-order``'s, and that of a pick the network made before the key
+        gave the run to the human."""
         nonlocal msg
         from .hud import describe
 
@@ -1299,6 +1302,40 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         else:
             adv.mode(False)
         strange, lost, first, searched = 0, None, None, None
+        # A hand selection's picks stay the human's to take back until the selection ends: held here, the shadow's
+        # only then (`advisor.Selection`; with a bridge mod that keeps the hand's order when a card returns to it).
+        sel = Selection(sh) if kind == "HAND_SELECT" and manual_steps and mod.get("hand_order") else None
+        deep = None  # the state and the picks the selection's clicks were last searched for at
+
+        def picking(m: dict) -> None:
+            """The marks at a hand selection with cards picked that are not the shadow's yet (`Selection`), the game
+            showing ``m``: the env's own next step when that is what comes (the confirm of a selection of exactly so
+            many cards: the human's to click, or the card's to put back), else the network's choice from there."""
+            from .hud import describe
+
+            got = sel.moves(sel.picked)
+            if got is None:
+                adv.mode(False)
+                return
+            made, _, rest, env, ep = got
+            state = json.loads(ep.state_json())
+
+            def click(x: str) -> str | None:
+                try:
+                    return copy.deepcopy(tr).command(x, kind, state, m["game_state"], ep.legal)
+                except Exception:  # noqa: BLE001 - no command, no mark
+                    return None
+
+            if rest:
+                cmd = click(rest[0])
+                if cmd:
+                    adv.forced(m, cmd, describe(rest[0], kind, m["game_state"], state), "yours to click")
+                else:
+                    adv.mode(False)
+            else:
+                ahead = Ahead(sh, env, ep, made)
+                adv.recommend(ahead, m, kind, [(a, x) for a, x, masked, override in moves(ahead, state)
+                                               if not masked and not override], click, state, win=False)
         while True:
             link.send(f"wait {POLL_FRAMES if lost is None else 30}")
             nxt = link.recv()
@@ -1311,12 +1348,14 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 return report("the game left the run while you played" + (f" (the agent had lost track: {lost})" if lost else ""),
                               **{"class": "manual"})
             if not unexplained(sh.replica, nxt):  # the game stands at this decision
-                strange = 0
+                strange, deep = 0, None
                 msg = nxt
-                if lost is not None or gs is None:
+                if lost is not None or gs is None or (sel is not None and sel.picked):
                     if lost is not None:
                         link.log(f"advisor: back in step with the game at decision {len(sh.actions)}")
                     lost, gs = None, nxt["game_state"]
+                    if sel is not None:
+                        sel.picked = []  # (a selection's cards all put back)
                     adv.recommend(sh, msg, kind, cands, command, eng)
                 gs = nxt["game_state"]
                 if autoplay(nxt):
@@ -1336,10 +1375,46 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             if not idle(nxt):
                 continue  # a click still resolves: its state comes with a later message
             found, drifted = [], []
+            ended = None  # a hand selection's end: (its moves, how many of the env's own steps behind them were made too)
+            if sel is not None:
+                # The selection's picks, put-backs and end, read before the moves are: a pick is held, not taken. The
+                # clicks are searched for once per state the game shows (its playtime apart) with the same cards
+                # picked, as `two_steps`' are (the same state comes again when a card put back is picked again).
+                sig = (json.dumps({k: v for k, v in nxt["game_state"].items() if k != "playtime"}, sort_keys=True),
+                       tuple(sel.picked))
+                at = sel.follow(lambda ep: not unexplained(ep, nxt), 2 if sig != deep else 0)
+                deep = sig
+                if at is not None and at[1] is None and at[0] and autoplay(nxt):
+                    # The key, with cards picked: they are the human's moves, the rest the agent's. A reply still on
+                    # its way would be read as the answer to autoplay's first command (as where the game stands at
+                    # the decision, above): it is waited out, and what came is read at the next poll.
+                    if getattr(link, "drain", None) is not None:
+                        time.sleep(2.5 * POLL_FRAMES / max(1, job.get("fps", 60)))
+                        if drained() is not None:
+                            deep = None
+                            continue
+                    at = (at[0], "")
+                if at is not None and at[1] is None:
+                    if at[0]:  # the selection goes on with these cards picked
+                        if lost is not None:
+                            link.log(f"advisor: back in step with the game at decision {len(sh.actions)}")
+                        if at[0] != sel.picked or lost is not None:
+                            if not sel.picked:
+                                sel.start = adv.rec  # (the recommendation the selection's picks are read against)
+                            sel.picked = at[0]
+                            picking(nxt)
+                        strange, lost = 0, None
+                        continue
+                    at = None  # (no card picked: the decision itself, which the check above found changed)
+                if at is not None:
+                    taken = sel.moves(at[0], at[1] or None)
+                    if taken is not None and taken[0]:
+                        ended = (taken[0], taken[1])
             # What the message says of the click itself narrows the moves (which of several identical cards); when it
             # leaves none, every move is tried on the state alone.
             before = gs  # (None until a message was this decision's: no hand to read a play against)
-            for a, x, masked, override in [m for m in open_moves if hinted(m[1], nxt, before)] or open_moves:
+            for a, x, masked, override in [] if sel is not None and (ended or sel.picked) else \
+                    [m for m in open_moves if hinted(m[1], nxt, before)] or open_moves:
                 ep = sh.replica.copy()
                 try:
                     ep.act(x)
@@ -1371,7 +1446,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             else:
                 # Two clicks in one report: tried once per state the game shows (its playtime apart).
                 sig = json.dumps({k: v for k, v in nxt["game_state"].items() if k != "playtime"}, sort_keys=True)
-                if sig != searched:
+                if sig != searched and not (sel is not None and (ended or sel.picked)):
                     searched = sig
                     pair = two_steps(sh, lambda ep, x1, x2: hinted_pair(x1, x2, nxt, before) and not unexplained(ep, nxt),
                                      open_moves) or two_steps(sh, lambda ep, x1, x2: not unexplained(ep, nxt), open_moves)
@@ -1392,6 +1467,18 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                             if run:
                                 found = [(a, m, x, None, o) for a, x, m, o in run[:-1]]
                                 found.append((run[-1][0], run[-1][2], run[-1][1], nxt, run[-1][3]))
+            if ended is not None:
+                # The selection's picks and what ended it, in the order made: one report, the state the last one's (or
+                # the env's own steps' behind it, when the human made those too: the confirm of exactly so many cards).
+                found = [(a, m, x, None, o) for a, x, m, o in ended[0]]
+                if sel.picked:
+                    adv.rec = sel.start  # (`Advisor.played`: what was taken, against the network's choice there)
+                if ended[1]:
+                    auto_made = (ended[1], nxt)
+                elif len(found) == 1:
+                    found = [found[0][:3] + (nxt,) + found[0][4:]]
+                else:
+                    found[-1] = found[-1][:3] + (nxt,) + found[-1][4:]
             if found:
                 steps_ = found if found[0][3] is None else found[:1]
                 from .hud import describe

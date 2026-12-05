@@ -397,6 +397,152 @@ def forced_run(sh, explains, limit: int = 8) -> list[tuple[int, str, bool, bool]
     return None
 
 
+class Ahead:
+    """The shadow as it would stand after moves the human made in the game and can still take back (`Selection`):
+    copies of its env and of its replica after them, with what `Advisor.recommend` reads of a shadow. Nothing of the
+    shadow itself changes."""
+
+    def __init__(self, sh, env, replica, made: list[tuple[int, str, bool, bool]]):
+        self._sh, self.env, self.replica = sh, env, replica
+        self.actions = list(sh.actions) + [m[0] for m in made]
+        self._obs = env.observation()
+
+    def mask(self) -> np.ndarray:
+        return self._obs["mask"][0]
+
+    def observation(self) -> dict:
+        return self._obs
+
+    def replica_state(self) -> dict:
+        return json.loads(self.replica.state_json())
+
+    def __getattr__(self, name: str):
+        return getattr(self._sh, name)
+
+
+class Selection:
+    """A hand selection's picks under the human's hand, theirs to take back until the selection ends (the user,
+    2026-12-05: a changed pick must not cost them the advisor; a local addition).
+
+    The simulator has no step for a card put back, so a pick made in the game is not the shadow's until the
+    selection ends (its confirm, or whatever else ends it): the shadow stays at the decision the human came to the
+    selection at, and this object holds the cards picked since, each as its place in the hand at that decision
+    (``picked``, in the order picked). The game's state after any pick, put-back or swap is then a copy of the
+    replica after the picks that are left, which takes a hand that keeps its order when a card returns to it: the
+    bridge mod's HandOrderPatch (version 20, ``selfsts.hand_order``; the unmodded game puts the card at the end,
+    an order no engine input leads to, and `agent._play` then takes each pick as it is made, as before)."""
+
+    def __init__(self, sh):
+        self.sh = sh
+        self.size = len(json.loads(sh.replica.state_json())["player"]["hand"])
+        self.picked: list[int] = []
+        self.start: dict | None = None  # the recommendation at the decision, kept while cards are picked (the caller's)
+
+    @staticmethod
+    def inputs(picked: list[int]) -> list[str]:
+        """The engine inputs that pick the cards at places ``picked``, in that order (a pick's index is the card's in
+        the hand without the cards picked before it)."""
+        out, gone = [], []
+        for o in picked:
+            out.append(f"pick hand {o - sum(g < o for g in gone)}")
+            gone.append(o)
+        return out
+
+    def place(self, picked: list[int], x: str) -> int:
+        """The place of the card that engine input ``x`` (``pick hand i``) picks once ``picked`` are picked."""
+        return [o for o in range(self.size) if o not in picked][int(x.split()[2])]
+
+    def follow(self, explains, clicks: int = 2) -> tuple[list[int], str | None] | None:
+        """What the human has done at the selection, read from the game's state (``explains(episode)``: a copy of the
+        replica is that state): ``(the cards picked now, None)`` while the selection goes on, ``(the cards picked,
+        the engine input behind them)`` when that input ended it (its confirm; anything else the engine allows
+        there), or None when nothing tried explains the state. Tried, fewest clicks first: the picks as they were;
+        one of them put back (all of them, where there are several); then up to ``clicks`` more inputs after each of
+        those (a card that replaces the one picked is a put-back and a pick; a pick and its confirm come as one
+        state when clicked fast). ``clicks`` 0: only whether the selection stands as it was or with a card put
+        back, for a state already searched."""
+        bases = [self.picked] + [self.picked[:j] + self.picked[j + 1:] for j in range(len(self.picked))]
+        if len(self.picked) > 1:
+            bases.append([])
+        for depth in range(min(clicks, 2) + 1):
+            for picked in bases:
+                got = self._ahead(picked, depth, explains)
+                if got is not None:
+                    return got
+        return None
+
+    def _ahead(self, picked: list[int], depth: int, explains) -> tuple[list[int], str | None] | None:
+        def goes_on(x: str, ep) -> bool:
+            return x.startswith("pick hand ") and ep.kind == "HAND_SELECT"
+
+        try:
+            ep = self.sh.replica.copy()
+            for x in self.inputs(picked):
+                ep.act(x)
+            if depth == 0:
+                return (picked, None) if explains(ep) else None
+        except Exception:  # noqa: BLE001 - picks the copy or the comparator refuses explain nothing
+            return None
+        for x in ep.legal:
+            try:
+                e1 = ep.copy()
+                e1.act(x)
+                if depth == 1:
+                    if explains(e1):
+                        return (picked + [self.place(picked, x)], None) if goes_on(x, e1) else (picked, x)
+                    continue
+                if not goes_on(x, e1):
+                    continue  # (two clicks of which the first ends the selection are `two_steps`')
+                p1 = picked + [self.place(picked, x)]
+            except Exception:  # noqa: BLE001
+                continue
+            for y in e1.legal:
+                try:
+                    e2 = e1.copy()
+                    e2.act(y)
+                    if explains(e2):
+                        return (p1 + [self.place(p1, y)], None) if goes_on(y, e2) else (p1, y)
+                except Exception:  # noqa: BLE001
+                    continue
+        return None
+
+    def moves(self, picked: list[int], last: str | None = None):
+        """The picks (and the input ``last`` behind them) as the env takes them from the shadow's decision: ``(the
+        moves, as `moves`' tuples; how many of the env's own steps behind the last move are among these inputs; its
+        own steps behind it that are not, still to be made; copies of the env and of the replica after the inputs)``,
+        or None when the env does not take them so (a step of its own between two moves, an input it has no action
+        for)."""
+        try:
+            env, rep = self.sh.env.copy(), self.sh.replica.copy()
+            todo = self.inputs(picked) + ([last] if last else [])
+            made, autos, rest = [], 0, []
+            while todo:
+                x = todo.pop(0)
+                if rest:  # the env's own steps behind the last move: the inputs left must be those
+                    if x != rest.pop(0):
+                        return None
+                    rep.act(x)
+                    autos += 1
+                    continue
+                if autos:
+                    return None
+                state = json.loads(rep.state_json())
+                move = next((m for m in _moves(env, env.observation()["mask"][0], rep.legal, state) if m[1] == x), None)
+                if move is None:
+                    return None
+                taken = len(env.inputs())
+                env.step(move[0], move[2], x if move[3] else None)
+                new = env.inputs()[taken:]
+                if not new or new[0] != x:
+                    return None
+                rep.act(x)
+                made.append(move)
+                rest = list(new[1:])
+            return made, autos, rest, env, rep
+        except Exception:  # noqa: BLE001 - a step a copy refuses
+            return None
+
+
 def probabilities(logits, mask) -> np.ndarray:
     """The policy's probabilities over the actions (softmax of the masked logits; 0 where illegal)."""
     z = np.asarray(logits, dtype=np.float64)
@@ -547,11 +693,13 @@ class Advisor:
         self.auto, self.rec = auto, None
         self._send({"auto": auto, "marks": [], **({"lines": lines} if lines else {})})
 
-    def recommend(self, sh, msg: dict, kind: str, cands: list[tuple[int, str]], command, eng=None) -> dict | None:
+    def recommend(self, sh, msg: dict, kind: str, cands: list[tuple[int, str]], command, eng=None,
+                  win: bool = True) -> dict | None:
         """The recommendation at the human's decision: computed, sent and returned (None without a network or on a
         failure: the mode line alone). ``cands``: the network's legal actions with their engine inputs (`moves`' unmasked
         ones); ``command(x)``: the CommunicationMod command of engine input ``x`` (None when it has none); ``eng``: the
-        replica's state or a function giving it (the shop's labels)."""
+        replica's state or a function giving it (the shop's labels); ``win``: the win rate if an option is taken is
+        estimated too (not where ``sh`` is the shadow looked ahead, `Ahead`: the workers mirror the shadow itself)."""
         self._style()
         self.auto = False
         gs = msg.get("game_state") or {}
@@ -568,7 +716,8 @@ class Advisor:
         self._send(body)
         if rec is not None:
             rec["seq"] = self.seq
-            self._win_start(sh, rec)
+            if win:
+                self._win_start(sh, rec)
         return rec
 
     # ---- the win rate if an option is taken (`sts_bridge.winif`) --------------------------------

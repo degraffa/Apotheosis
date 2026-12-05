@@ -75,9 +75,12 @@ public class RngStatePatch {
    * ({@link #characterState}: {@code stance}, {@code max_orbs}, {@code mantra_gained}, {@code channeled}, {@code
    * last_card_type} in {@code selfsts}; observation only; the multi-character port's bridge, 2026-11-24); 19 the win
    * rate if an option is taken ({@link Advisor}: a mark's {@code win}, drawn as a second label above the
-   * probability's, and the colour {@code win}, blue by default; drawing only; 2026-12-04).
+   * probability's, and the colour {@code win}, blue by default; drawing only; 2026-12-04); 20 a card put back at a
+   * hand selection returns to its place in the hand ({@link HandOrderPatch}: the one part that changes the game;
+   * {@code hand_order} in {@code selfsts} says it is on, and the agent then follows a changed pick; a local
+   * addition, 2026-12-05).
    */
-  public static final int VERSION = 19;
+  public static final int VERSION = 20;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     LinkedHashMap<String, Object> rng = new LinkedHashMap<>();
@@ -100,6 +103,7 @@ public class RngStatePatch {
     LinkedHashMap<String, Object> mod = new LinkedHashMap<>();
     mod.put("version", VERSION);
     mod.put("portal_open", PortalGatePatch.OPEN);
+    mod.put("hand_order", HandOrderPatch.on());
     mod.put("communication_mod", SurroundedFacingPatch.communicationModVersion());
     mod.put("final_act", Settings.isFinalActAvailable);
     ArrayList<Object> burning = new ArrayList<>();

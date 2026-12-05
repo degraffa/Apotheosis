@@ -108,6 +108,21 @@ public class AnchorCheck {
       System.out.println("deck panel: no AbstractMonster.intentAngle: " + e);
     }
     System.out.println("deck panel: " + (intents ? "AbstractMonster's four intent-drawing methods and intentAngle found" : "FAILED"));
-    System.exit(ok && portal && souls && intents ? 0 : 1);
+    // HandOrderPatch's two methods of the hand selection screen: prep (every open runs it) and update.
+    boolean order = true;
+    for (String name : new String[] {"prep", "update"}) {
+      try {
+        String sig = pool.get("com.megacrit.cardcrawl.screens.select.HandCardSelectScreen").getDeclaredMethod(name).getSignature();
+        if (!sig.equals("()V")) {
+          order = false;
+          System.out.println("hand order: HandCardSelectScreen." + name + " is " + sig);
+        }
+      } catch (Exception e) {
+        order = false;
+        System.out.println("hand order: no HandCardSelectScreen." + name + ": " + e);
+      }
+    }
+    System.out.println("hand order: " + (order ? "HandCardSelectScreen's prep and update found" : "FAILED"));
+    System.exit(ok && portal && souls && intents && order ? 0 : 1);
   }
 }
