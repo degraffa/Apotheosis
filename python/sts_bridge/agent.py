@@ -320,11 +320,13 @@ def _floor_wins(wtrack) -> dict | None:
 
 
 class Back:
-    """`_play`'s ``advise`` when the human went back: the game, in message ``msg``, stands again in the room the shadow
-    left by the human's last move, its Proceed (the map that step opened was closed again)."""
+    """`_play`'s ``advise`` when the human went back: the game, in message ``msg``, stands again where the shadow stood
+    before the human's last move, a room's Proceed, or before the move that came with it (the map that step opened was
+    closed again). ``room`` is `_play`'s memory of that moment (its ``room_before``)."""
 
-    def __init__(self, msg: dict):
+    def __init__(self, msg: dict, room: dict):
         self.msg = msg
+        self.room = room
 
 
 def run_shadow(job: dict, link: Link) -> dict:
@@ -1316,18 +1318,34 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             adv.mode(False)
         strange, lost, first, searched = 0, None, None, None
 
-        def went_back(m: dict) -> bool:
-            """Whether message ``m`` is the room the shadow left by the human's last move, its Proceed: the real game's
-            map, opened from a room that is done, can be closed again (Return), and the room is then as it was (a
-            shop still sells); the engine's map has no such step. ``room`` holds the shadow of before that move."""
-            if room is None or kind != "MAP" or len(sh.actions) != room["at"] + 1 or sh.rebuilds != room["sh"]["rebuilds"] \
-                    or len(sh.resyncs) != room["sh"]["resyncs"] or m["game_state"].get("screen_name") in PEEK_SCREENS:
-                return False
-            ep = room["sh"]["replica"]
-            try:
-                return not (differs_safely(ep, m) or extra_diffs(json.loads(ep.state_json()), m))
-            except Exception:  # noqa: BLE001 - nothing told: the pause loop's own answer stands
-                return False
+        def went_back(m: dict) -> dict | None:
+            """The moment of ``rooms`` that message ``m`` shows again, or None: the real game's map, opened from a room
+            that is done, can be closed again (Return), and the room is then as it was (a shop still sells, a done
+            campfire shows its Proceed, an event its last option); the engine's map has no such step. ``rooms`` holds
+            the shadow of before the human's move that opened the map and, when the move before it was a card
+            reward's or the shop's wares' ``skip``, of before that one: the game's map
+            button opens the map over those screens too, which reads here as leaving the screen and the room's
+            Proceed, and closing that map shows the screen again (the user's run of 2026-12-05, floor 5: the deck and
+            the map looked at from the card reward's screen; the agent then stood at the map with no hint for the
+            cards, until the screen was left and the reward list matched). The latest moment first."""
+            if kind != "MAP":
+                return None
+            name = m["game_state"].get("screen_name")
+            for n, was in enumerate(reversed(rooms), 1):
+                if len(sh.actions) != was["at"] + n or sh.rebuilds != was["sh"]["rebuilds"] \
+                        or len(sh.resyncs) != was["sh"]["resyncs"]:
+                    return None
+                ep = was["sh"]["replica"]
+                # A screen opened to look at something says nothing of the room under it; the card reward's own screen
+                # does of the card reward's decision.
+                if name in PEEK_SCREENS and not (name == "CARD_REWARD" and ep.kind == "CARD_REWARD"):
+                    continue
+                try:
+                    if not (differs_safely(ep, m) or extra_diffs(json.loads(ep.state_json()), m)):
+                        return was
+                except Exception:  # noqa: BLE001 - nothing told: the pause loop's own answer stands
+                    continue
+            return None
 
         # A hand selection's picks stay the human's to take back until the selection ends: held here, the shadow's
         # only then (`advisor.Selection`; with a bridge mod that keeps the hand's order when a card returns to it).
@@ -1453,8 +1471,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 elif rng_only(d, HAZARD_STREAMS.get(copy.deepcopy(tracker).check(kind, eng, x), frozenset())):
                     drifted.append((a, masked, x, nxt, override))  # (a frame-time hazard's stream alone: resynced below)
             found = found or (drifted if len(drifted) == 1 else [])
-            if not found and went_back(nxt):
-                return Back(nxt)
+            was = None if found else went_back(nxt)
+            if was is not None:
+                return Back(nxt, was)
             if found:
                 top = adv.rec["top"] if adv.rec else None
                 # The network's own moves first, its choice before all.
@@ -1573,12 +1592,14 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     # wrong then is the pause loop's to explain or `lost_run`'s to say, never a report that closes the game (`fail`).
     in_hand = False
     tracked = -1  # the decision the W display was last told of
-    # The shadow and the loop's memory as they stood before the human's last move, when that was a room's Proceed (the
-    # step back into the room: ``advise``'s `Back`), else None.
-    room = None
+    # The shadow and the loop's memory as they stood before the human's last move, when that was a room's Proceed or an
+    # event's option (the moves that open the map), with before it the same of before the move that preceded it, when
+    # that was a card reward's or the shop's wares' ``skip`` (the step back: ``advise``'s `Back` and its
+    # ``went_back``); empty otherwise.
+    rooms: list[dict] = []
 
     def room_before() -> dict | None:
-        """``room`` as of now: the shadow (`Shadow.snapshot`), the translator and the trackers, copied."""
+        """An entry of ``rooms`` as of now: the shadow (`Shadow.snapshot`), the translator and the trackers, copied."""
         try:
             return {"sh": sh.snapshot(), "tr": copy.deepcopy(tr), "at": len(sh.actions), "hazards": len(hazards),
                     "trackers": copy.deepcopy((tracker, ethereal, soul, *resets)), "recent": copy.deepcopy(recent)}
@@ -1828,10 +1849,12 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             if not humans:
                 got = advise()
                 if isinstance(got, Back):
-                    # The human closed the map their Proceed had opened and stands in the room again: the shadow, the
-                    # translator and the trackers are those of before that step, and the loop goes on from there (the
-                    # step's record stays in steps.ndjson, with this one behind it).
-                    undone = sh.replica.step
+                    # The human closed the map their Proceed had opened and stands in the room again (or at the screen
+                    # the map was opened over): the shadow, the translator and the trackers are those of before that
+                    # step, and the loop goes on from there (the steps' records stay in steps.ndjson, with this one
+                    # behind them).
+                    undone, room = sh.replica.step, got.room
+                    moves_back = len(sh.actions) - room["at"]
                     try:
                         sh.restore(room["sh"])
                     except Exception as e:  # noqa: BLE001 - the env's replay refused: nothing changed
@@ -1851,10 +1874,14 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                             link.log("log panel off: " + traceback.format_exc())
                             recent = None
                     steps.write(json.dumps({"i": undone, "kind": "MAP", "input": "back", "command": "(click)",
-                                            "next": sh.replica.kind, "hash": sh.replica.hash, "waits": 0, "human": "back"}) + "\n")
+                                            "next": sh.replica.kind, "hash": sh.replica.hash, "waits": 0, "human": "back",
+                                            "moves": moves_back}) + "\n")
                     link.log(f"advisor: back in the room at decision {len(sh.actions)} (floor "
-                             f"{sh.replica_state()['run']['floor']}): the map its Proceed opened was closed again: followed")
-                    msg, pending, humans, auto_made, human, room = got.msg, [], [], None, None, None
+                             f"{sh.replica_state()['run']['floor']}): the map "
+                             + (f"opened over its {sh.replica.kind} screen" if moves_back != 1 else "its last option opened"
+                                if sh.replica.kind in ("EVENT", "NEOW") else "its Proceed opened")
+                             + " was closed again: followed")
+                    msg, pending, humans, auto_made, human, rooms = got.msg, [], [], None, None, []
                     continue
                 if isinstance(got, dict):
                     return got
@@ -1865,12 +1892,22 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 if not in_hand:
                     (out / "human").touch()  # (launch: a run a human plays takes a human's time)
                 in_hand = True
-                room = room_before() if x == "confirm" and sh.replica.kind != "MAP" else None
+                if x == "confirm" or sh.replica.kind in ("EVENT", "NEOW"):
+                    # A room's Proceed (the reward screen's, the shop's, a done campfire's: the engine's map decision
+                    # before its map is up; any other confirm is kept as before: the game shows none of those again),
+                    # or an event's option, which may be the one that leaves it for the map.
+                    was = room_before()  # (with the moment before the ``skip`` that came right before it)
+                    rooms = [] if was is None else [r for r in rooms if r["at"] + 1 == was["at"]] + [was]
+                elif x == "skip" and sh.replica.kind in ("CARD_REWARD", "SHOP"):
+                    was = room_before()
+                    rooms = [] if was is None else [was]
+                else:
+                    rooms = []
                 action_start = sh.replica.step
                 sh.step(a, masked, x if override else None)
                 pending = sh.take_inputs()
                 continue
-        in_hand, room = False, None
+        in_hand, rooms = False, []
         n_rec = len(player.records) if player is not None else 0
         thought = time.monotonic()
         # A Match and Keep pick the env shows for the human's sake (`Shadow.match_rule`): the network never learned one,
