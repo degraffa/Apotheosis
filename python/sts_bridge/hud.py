@@ -604,7 +604,8 @@ def from_job(job: dict, sh, link) -> Hud | None:
     if hp == "simple" or (policy == "net" and hp == "net"):
         # The odds roll out the bridge's own play: the free-kill take too when it takes them (`take`).
         estimates = {"model": model, "cfg": sh.cfg, "seed": sh.seed_u64, "goal": goal, "policy": hp,
-                     "take": policy == "net" and bool(job.get("take_free_kills"))}
+                     "take": policy == "net" and bool(job.get("take_free_kills")),
+                     **({"match_rule": True} if getattr(sh, "match_rule", False) else {})}
     procs = int(job.get("hud_procs", 4))
     if procs <= 0:
         estimates = None

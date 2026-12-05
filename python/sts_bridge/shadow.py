@@ -115,7 +115,8 @@ def env_config(ascension: int, base: dict | None = None, stop: str = "act_end", 
     taken are the same. The afterstate nodes (``sts.afterstate_nodes``, 2026-10-28): out of combat the
     forced steps are the network's decisions with one counted action (the search never roots one), whose
     inputs are those the env applied by itself before. Match and Keep by rule (``sts.match_game_auto``):
-    the env's picks are auto-steps the translator sends through its board."""
+    the env's picks are auto-steps the translator sends through its board (a run a human may play turns it off:
+    `Shadow`'s ``match_picks``)."""
     if stop not in EPISODE:
         raise ValueError(f"stop {stop!r}: \"act_end\" (Act 1) or \"none\" (the whole run)")
     cfg = copy.deepcopy(base if base is not None else DEFAULT_BASE)
@@ -134,19 +135,62 @@ def env_config(ascension: int, base: dict | None = None, stop: str = "act_end", 
     return cfg
 
 
+# The live schema's ``decision_kind`` column and Match and Keep's code in it (`rule_pick`; read once, when first needed).
+_MATCH_KIND: tuple[int, int] | None = None
+
+
+def rule_pick(obs: dict, mask) -> int | None:
+    """Match and Keep's rule (`sts::mod`'s docs "Match and Keep by rule", the env's ``match_game_pick``) at a MATCH_GAME
+    decision the env shows: the CHOOSE_OPTION action of the lowest face-down board position (the option rows are the
+    engine's ``opt i``, enabled while card ``i`` is face down), so a pick made here is the input the env's own rule
+    applies. None at any other decision (``obs``' ``scalars.decision_kind``)."""
+    global _MATCH_KIND
+    if _MATCH_KIND is None:
+        from sts_env import VecEnv
+
+        sch = VecEnv(1, num_threads=1).schema()
+        _MATCH_KIND = (sch.col("scalars", "decision_kind"), list(sch.enums["decision_kind"]).index("MATCH_GAME"))
+    col, code = _MATCH_KIND
+    if int(np.asarray(obs["scalars"]).reshape(-1)[col]) != code:
+        return None
+    from sts_env.layout import CHOOSE_OPTION_BASE, OPTION_ROWS
+
+    rows = np.nonzero(np.asarray(mask).reshape(-1)[CHOOSE_OPTION_BASE : CHOOSE_OPTION_BASE + OPTION_ROWS])[0]
+    return int(CHOOSE_OPTION_BASE + rows[0]) if rows.size else None
+
+
+def with_match_rule(policy):
+    """``policy(obs, mask) -> action`` with Match and Keep played by the rule (`rule_pick`): for the rollouts of a shadow
+    whose env shows the picks (`Shadow.match_rule`), which the network never learned to make."""
+    def play(obs, mask):
+        a = rule_pick(obs, mask)
+        return policy(obs, mask) if a is None else a
+
+    return play
+
+
 class Shadow:
     """The env and the engine replica at one seed (the game's long) and ascension, played to
     ``stop``, with the final act on or off (``final_act``; module docs) and the free-kill export
-    as ``free_kill`` says (`env_config`)."""
+    as ``free_kill`` says (`env_config`).
+
+    ``match_picks`` (a run a human may play: `agent.run_shadow` under ``job["manual_steps"]``): Match and Keep's picks
+    are the env's decisions (``sts.match_game_auto`` false), so the human can flip any card and the env follows; where
+    the config played them by the rule, ``match_rule`` is then True and the agent's own picks are still the rule's
+    (`rule_pick`), never the network's, which never saw such a decision. Every other rule of play stays the config's,
+    and a run that never meets the event is the same run, input for input."""
 
     def __init__(self, seed: int, ascension: int, env_base: dict | None = None, stop: str = "act_end",
-                 final_act: bool = False, free_kill: bool | None = None):
+                 final_act: bool = False, free_kill: bool | None = None, match_picks: bool = False):
         self.seed_u64 = seed & _MASK64
         self.seed = self.seed_u64 - (1 << 64) if self.seed_u64 >> 63 else self.seed_u64
         self.ascension = ascension
         self.stop = stop
         self.final_act = final_act
         self.cfg = env_config(ascension, env_base, stop, final_act, free_kill)
+        self.match_rule = bool(match_picks) and bool(self.cfg["sts"].get("match_game_auto", True))
+        if self.match_rule:
+            self.cfg["sts"]["match_game_auto"] = False  # (the config's own false is the network's: its picks stand)
         content = self.cfg["sts"].get("content", "exact")
         self.env = EnvEpisode(self.cfg, self.seed_u64)
         self._obs = self.env.observation()
@@ -201,6 +245,14 @@ class Shadow:
     def observation(self) -> dict[str, np.ndarray]:
         """The env's observation tables at the current decision (batch dimension 1)."""
         return self._obs
+
+    def rule_pick(self) -> int | None:
+        """The agent's action at a Match and Keep pick under ``match_rule`` (`rule_pick`'s, the input the release's env
+        applies by itself there); None anywhere else, and without ``match_rule`` (the env makes no such decision, or the
+        network makes it)."""
+        if not self.match_rule or self.done:
+            return None
+        return rule_pick(self._obs, self.mask())
 
     def step(self, action: int, unmasked: bool = False, input: str | None = None) -> None:
         """Takes one agent action in the env; its engine inputs are then ``take_inputs()``. For the advisor (a

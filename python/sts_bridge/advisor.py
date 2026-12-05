@@ -734,7 +734,8 @@ class Advisor:
                 init = {k: v for k, v in self.win.items() if k != "procs"}
                 n = int(self.win.get("procs") or winif.procs())
                 self.win_client = winif.Client(
-                    {**init, "cfg": sh.cfg, "seed": sh.seed_u64, "goal": goal_of(sh.stop, sh.final_act)}, n, self._wins,
+                    {**init, "cfg": sh.cfg, "seed": sh.seed_u64, "goal": goal_of(sh.stop, sh.final_act),
+                     **({"match_rule": True} if getattr(sh, "match_rule", False) else {})}, n, self._wins,
                     self.win_out / "advisor_win_workers.log" if self.win_out else None)
                 self.log(f"advisor: the win rate if an option is taken: {n} worker process{'es' if n != 1 else ''}, "
                          f"{int(self.style['win_worlds'])} worlds an option (sts_bridge.winif)")
@@ -813,6 +814,8 @@ class Advisor:
         return lines
 
     def _recommend(self, sh, gs: dict, kind: str, cands, command, eng) -> dict | None:
+        if kind == "MATCH_GAME" and getattr(sh, "match_rule", False):
+            return self._match_rule(sh, gs, kind, cands, command, eng)
         if self.net is None or not cands:
             return None
         obs, mask = sh.observation(), sh.mask()
@@ -854,6 +857,22 @@ class Advisor:
                "marks": marks, "mark_actions": mark_actions, "shown": shown, "free_kill": top != net_top}
         rec["lines"] = self._lines(rec)
         return rec
+
+    def _match_rule(self, sh, gs: dict, kind: str, cands, command, eng) -> dict | None:
+        """A Match and Keep pick the env shows for the human (`shadow.Shadow.match_rule`): the network never learned one,
+        so the rule's card is marked (the lowest face-down position, what autoplay flips: `shadow.Shadow.rule_pick`) and
+        the panel says any card may be flipped; the agent follows whichever is. No options: no policy probability and no
+        win rate to show, and a flip of another card is no disagreement with the network for the log panel."""
+        a = sh.rule_pick()
+        x = dict(cands).get(a) if a is not None else None
+        if x is None:
+            return None
+        cmd = command(x)
+        label = describe(x, kind, gs, eng)
+        lines = [[["", "dim"], [label, "adv"], ["  any card may be flipped", "dim"]]] if self.style["lines"] else []
+        return {"decision": len(sh.actions), "kind": kind, "floor": gs.get("floor"), "top": a, "options": [],
+                "marks": [{"cmd": cmd, "p": 1.0}] if cmd else [], "mark_actions": [a] if cmd else [], "shown": [],
+                "free_kill": False, "lines": lines}
 
     def forced(self, msg: dict, cmd: str, label: str, why: str = "the only move") -> None:
         """The env's own next step left for the human to click (a forced END TURN, a selection's confirm, a chest:

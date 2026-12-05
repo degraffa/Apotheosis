@@ -521,8 +521,11 @@ def run_shadow(job: dict, link: Link) -> dict:
     # The shadow's env never runs the free-kill detector, whatever the checkpoint's config says: the
     # HUD and the taker run it on copies (`take.detect`), so the env the network plays is the same
     # with the HUD on and off by construction (the review, 2026-10-07; the HUD off, the default, means no extra work).
+    # A run the human may play with the env's own steps theirs to click (``job["manual_steps"]``): Match and Keep's picks
+    # are env decisions there (`Shadow`'s ``match_picks``), so any card the human flips is followed; under the rule each
+    # pick was the env's own and only the rule's card could be. Autoplay still plays the rule (`Shadow.rule_pick`).
     sh = Shadow(job["seed_long"], job["ascension"], env_base=env_base, stop=stop, final_act=final_act,
-                free_kill=False)
+                free_kill=False, match_picks=bool(job.get("advisor") and job.get("manual_steps")))
     if policy == "net":
         # Schema minors only append (notes/design.md "Interface freeze"): an older checkpoint
         # reads a newer env's tables at its own offsets. Values can still move: 1.20 changes
@@ -785,11 +788,13 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     def differs(ep, any_order: bool | None = None) -> list[str]:
         """The differences between engine episode ``ep``'s state and the game's last message
         (``any_order``: the exhaust pile's tolerance, `EtherealOrder`'s as it stands by default), the hand's and the draw
-        pile's turn costs among them (`costs`)."""
+        pile's turn costs among them (`costs`), and at Match and Keep which cards are face down (`Translator.board_diffs`:
+        the pause loop tells a human's flip from another card's by it)."""
         st = json.loads(ep.state_json())
         return compare(st, ep.kind, ep.outcome, msg, legal=ep.legal, seed=job["seed_long"],
                        exhaust_any_order=ethereal.active if any_order is None else any_order,
-                       character=sh.character) + costs(st, ep.kind)
+                       character=sh.character) + costs(st, ep.kind) + \
+            tr.board_diffs(st, ep.kind, ep.legal, msg.get("game_state") or {})
 
     def settled_diffs(hazard: str | None = None, courier: tuple | None = None,
                       replay: tuple | None = None, tail: dict | None = None, hand: int = 0) -> tuple[list[str], int]:
@@ -1803,7 +1808,10 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         in_hand = False
         n_rec = len(player.records) if player is not None else 0
         thought = time.monotonic()
-        a = choose(sh)
+        # A Match and Keep pick the env shows for the human's sake (`Shadow.match_rule`): the network never learned one,
+        # so autoplay flips the rule's card, the input the release's env applies by itself.
+        a = sh.rule_pick()
+        a = choose(sh) if a is None else a
         if adv is not None and time.monotonic() - thought > THOUGHT:
             # The key pressed while the agent thought (a search's seconds): the decision is the human's, not this action's.
             now = state_message()

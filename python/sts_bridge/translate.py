@@ -148,6 +148,26 @@ class Translator:
         self.flipped.append(i)
         return f"choose {j}"
 
+    def board_diffs(self, eng: dict, kind: str, legal: list[str], cm_state: dict) -> list[str]:
+        """Which Match and Keep cards are face down, the engine's (``legal``'s ``opt i`` at ``eng``) against the game's
+        (``cm_state``'s ``choice_list``: the face-down cards by board position, each ``card{pos}`` or, once seen, its id):
+        the comparator counts them only, so a human's flip of another card than the one followed looked like it. Read
+        at the board this translator tracks, which an engine state one pair shorter (a match just made: the count tells)
+        is not; [] there and at any other decision."""
+        if kind != "MATCH_GAME":
+            return []
+        cards = ((eng["room"].get("event") or {}).get("f") or {}).get("cards")
+        board = self.board if self.board is not None else list(range(12))
+        if cards is None or len(board) != len(cards):
+            return []
+        face_down = sorted((_match_position(board[k]), k) for k in (int(x.split()[1]) for x in legal if x.startswith("opt ")))
+        labels = [str(c).lower() for c in cm_state.get("choice_list") or []]
+        if len(labels) != len(face_down):
+            return []  # (`compare`'s choice count)
+        return [f"match board: choice {j} is {label!r}, the engine's card at position {pos} ({eng['cards'][cards[k]]['id']})"
+                for j, ((pos, k), label) in enumerate(zip(face_down, labels))
+                if label not in (f"card{pos}", eng["cards"][cards[k]]["id"].lower())]
+
     def after(self, kind_before: str, eng_after: dict, kind_after: str) -> None:
         """Updates the board after an input was applied."""
         if kind_before != "MATCH_GAME" or self.board is None:
