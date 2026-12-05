@@ -592,15 +592,28 @@ def jvm_path(path: str | Path) -> str:
 LAUNCH_CLASS = "selfsts.launch.Launch"
 
 
+def opacity_spec(text: str) -> float:
+    """``--win-opacity``'s value: a number from 0.1 to 1 (the bridge mod's ``-Dselfsts.win.opacity`` takes no other)."""
+    try:
+        v = float(text)
+    except ValueError:
+        v = -1.0
+    if not 0.1 <= v <= 1.0:
+        raise argparse.ArgumentTypeError(f"{text!r} is not a number from 0.1 to 1")
+    return v
+
+
 def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open_portal: bool = False,
-                autoplay: bool = True) -> list[str]:
+                autoplay: bool = True, panels: bool = True, win_opacity: float | None = None) -> list[str]:
     """The game's JVM command: the game's own Java by its path, ModTheSpire's jar and the launcher's on the class path,
     and the launcher (`LAUNCH_CLASS`) told where the game's jar and the game folder's ``mods/`` are: it sets
     ModTheSpire's ``Loader.STS_JAR`` and ``Loader.MOD_DIR`` and calls ``Loader.main`` with the arguments after
     ``--`` (ModTheSpire with BaseMod, CommunicationMod and our bridge mod), so nothing is linked into the game's
     folder (`gamedir`). The profile's home redirected (`gamedir`), the HUD's port when the HUD is on, Secret Portal's
     gate open (``open_portal``: the bridge mod's `PortalGatePatch`, version 8), and the run starting with the
-    human playing (``autoplay`` off: the bridge mod's `Advisor`, version 13; ``--advise``). Every path by `jvm_path`
+    human playing (``autoplay`` off: the bridge mod's `Advisor`, version 13; ``--advise``). ``panels`` off: the
+    advisor's own panel, the deck's and the log's start hidden (the mod's keys O, C and L show them; a local
+    addition, as ``win_opacity``: the win-probability panel's box, 0.1 to 1). Every path by `jvm_path`
     (ValueError where Windows' Java cannot read one; the paths exist by then: `gamedir.prepare` ran). On Windows also
     ``-Dfile.encoding=UTF-8``: CommunicationMod writes the game's state to the agent in the JVM's default charset
     (``String.getBytes()``), which is UTF-8 on macOS and Linux and the system's code page on Windows, while the agent
@@ -615,6 +628,8 @@ def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open
         *([f"-Dselfsts.hud.port={hud_port}"] if hud_port else []),
         *(["-Dselfsts.portal=open"] if open_portal else []),
         *([] if autoplay else ["-Dselfsts.autoplay=off"]),
+        *([] if panels else ["-Dselfsts.panel=off", "-Dselfsts.deck=off", "-Dselfsts.log=off"]),
+        *([] if win_opacity is None else [f"-Dselfsts.win.opacity={win_opacity:g}"]),
         "-cp",
         f"{jvm_path(files.modthespire)}{os.pathsep}{jvm_path(files.launcher)}",
         LAUNCH_CLASS,
@@ -825,6 +840,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="while you play, end the turn by itself once no card can be played and no potion used (the "
                          "release's behaviour). Default off (a local change): the End Turn button is marked and the "
                          "turn's end is yours to click")
+    ap.add_argument("--panels", action=argparse.BooleanOptionalAction, default=True,
+                    help="start with the advisor's list of options, the deck panel and the log panel shown (a local "
+                         "addition); --no-panels starts with them hidden, the win-probability panel alone left: the "
+                         "keys O, C and L in the game window show each of them")
+    ap.add_argument("--win-opacity", type=opacity_spec, default=None, metavar="X",
+                    help="how opaque the win-probability panel's box is, 0.1 to 1 (a local addition; default: the "
+                         "release's 0.85). The panel fades further while the pointer is over it")
     ap.add_argument("--auto-pickup", action=argparse.BooleanOptionalAction, default=False,
                     help="while you play, take a reward screen's gold and potions by itself as the screen opens (the "
                          "release's behaviour). Default off (a local change): the item is marked and yours to click")
@@ -994,7 +1016,8 @@ def main(argv: list[str] | None = None) -> int:
     env = gamedir.game_env(game)
     env["PYTHONPATH"] = str(root / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     try:
-        cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise)
+        cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, panels=args.panels,
+                          win_opacity=args.win_opacity)
     except ValueError as e:
         print(f"[launch] {e}", flush=True)
         return 2
