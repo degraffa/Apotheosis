@@ -397,6 +397,155 @@ def forced_run(sh, explains, limit: int = 8) -> list[tuple[int, str, bool, bool]
     return None
 
 
+def played_run(sh, explains, used: list[str] | None, before: dict | None, eng: dict | None = None, first=None,
+               limit: int = 3000, seconds: float = 2.5) -> tuple[list[tuple[int, str, bool, bool]], int] | None:
+    """Several cards played before the game stood still once: each was clicked while the one before it resolved, so
+    the first idle state the game reports is the one behind them all (the user's run of 2026-12-05, floor 27: five
+    Angers in two and a half seconds, the last of which ended the fight; `two_steps` explains two clicks, and the
+    agent lost track). The bridge mod names the cards the game used since the decision, in order (``used``:
+    `used_since`), which leaves only each card's target open: the plays are searched for card by card, the states
+    that several orders of targets reach kept once.
+
+    ``before`` is the game's state at the decision: its hand, draw pile and discard pile name the engine's cards
+    there (the piles compare in order), and the names follow the engine's cards through the plays (their arena
+    handles, `EngineEpisode.card_handles`: a state's ``uuid``s are numbered anew in every dump); a card the game used
+    that had no name then (one made since: Anger's copy drawn again) is any card of the hand without a name. A card
+    the game used that is not in the engine's hand when its turn comes was played by a move before it and not by a
+    click (Havoc's card, Double Tap's second play: the mod counts every card used): no move stands for it.
+
+    Besides the cards the clicks may hold one that is no card and not END TURN between them (a potion drunk before
+    the next card), and one that is no card behind them all (END TURN pressed while they resolved).
+
+    Returns the moves (`moves`' tuples) and how many of the env's own steps behind the last of them the game's state
+    already holds (as `with_autos`), or None. No move but the last may have an auto-step behind it. ``limit`` engine
+    steps and ``seconds`` bound the search: the pause loop waits on it."""
+    if not used or before is None:
+        return None
+
+    def held(replica, autos) -> int:
+        ep = replica.copy()
+        for n, x in enumerate(autos, 1):
+            ep.act(x)
+            if explains(ep):
+                return n
+        return 0
+
+    try:
+        eng = eng if eng is not None else sh.replica_state()
+        cs = before.get("combat_state") or {}
+        handles = sh.replica.card_handles()
+        name: dict = {}
+        for ours, theirs in (("hand", "hand"), ("draw", "draw_pile"), ("discard", "discard_pile")):
+            mine, game = handles.get(ours) or [], cs.get(theirs) or []
+            if len(mine) != len(game):
+                if ours == "hand":
+                    return None
+                continue
+            for h, c in zip(mine, game):
+                if c.get("uuid") is not None:
+                    name[h] = c["uuid"]
+        known = set(name.values())
+        started, made = time.monotonic(), 0
+
+        def spent() -> bool:
+            nonlocal made
+            made += 1
+            return made > limit or time.monotonic() - started > seconds
+
+        def moves_of(env, rep, path, st):
+            if not path and first is not None:
+                return first
+            st = st if st is not None else json.loads(rep.state_json())
+            return _moves(env, sh.mask() if not path else env.observation()["mask"][0], rep.legal, lambda: st)
+
+        def child(env, rep, mv):
+            """The state behind move ``mv``: the env's copy (its own steps made), the replica's (the move alone),
+            those steps, and whether they ended the episode (a forced END TURN the player does not survive: the
+            state before it is the game's). None for a move a copy refuses."""
+            a, x, m, o = mv
+            try:
+                r = rep.copy()
+                r.act(x)
+                c = env.copy()
+                over = bool(c.step(a, m, x if o else None))
+                return c, r, c.inputs()[1:], over
+            except Exception:  # noqa: BLE001 - not on the way
+                return None
+
+        # A node: env, replica, the moves to it, the replica's state (None: not read yet), the env's own steps behind
+        # its last move, whether the episode ended in them, whether the click that is no card is among the moves.
+        layer = [(sh.env, sh.replica, [], eng, [], False, False)]
+        for u in used:
+            onward, seen = [], set()
+
+            def keep(node) -> None:
+                key = (node[1].hash, len(node[4]), node[5], node[6])
+                if key not in seen:
+                    seen.add(key)
+                    onward.append(node)
+
+            for node in layer:
+                env, rep, path, st, autos, over, extra = node
+                cands = [node]
+                if not (autos or over or extra):
+                    for mv in moves_of(env, rep, path, st):
+                        if mv[1].startswith("play ") or mv[1] == "end":
+                            continue
+                        if spent():
+                            return None
+                        got = child(env, rep, mv)
+                        if got is not None and not got[2] and not got[3] and got[1].kind == "COMBAT_TURN":
+                            cands.append((got[0], got[1], path + [mv], None, [], False, True))
+                for env, rep, path, st, autos, over, extra in cands:
+                    ids = rep.card_handles().get("hand") or []
+                    at = {i for i, e in enumerate(ids) if (name.get(e) == u if u in known else e not in name)}
+                    if not at:
+                        if path:
+                            keep((env, rep, path, st, autos, over, extra))
+                        continue
+                    if autos or over:
+                        continue
+                    for mv in moves_of(env, rep, path, st):
+                        if not mv[1].startswith("play ") or int(mv[1].split()[1]) not in at:
+                            continue
+                        if spent():
+                            return None
+                        got = child(env, rep, mv)
+                        if got is not None:
+                            keep((got[0], got[1], path + [mv], None, got[2], got[3], extra))
+            layer = onward
+            if not layer:
+                return None
+        tails = []
+        for env, rep, path, st, autos, over, extra in layer:
+            if explains(rep):
+                return path, 0
+            if autos:
+                n = held(rep, autos)
+                if n:
+                    return path, n
+            elif not over:
+                tails.append((env, rep, path, st))
+        for env, rep, path, st in tails:
+            for mv in moves_of(env, rep, path, st):
+                if mv[1].startswith("play "):
+                    continue
+                if spent():
+                    return None
+                got = child(env, rep, mv)
+                if got is None:
+                    continue
+                if explains(got[1]):
+                    return path + [mv], 0
+                if got[2]:
+                    n = held(got[1], got[2])
+                    if n:
+                        return path + [mv], n
+    except Exception:  # noqa: BLE001 - a search that fails explains nothing
+        return None
+    return None
+
+
 class Ahead:
     """The shadow as it would stand after moves the human made in the game and can still take back (`Selection`):
     copies of its env and of its replica after them, with what `Advisor.recommend` reads of a shadow. Nothing of the

@@ -684,8 +684,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     track: it follows no further, and reports when the run ends in the game)."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
                           WIN_MOD_VERSION, WINIF_MOD_VERSION, Ahead, Selection, autoplay,
-                          extra_diffs, forced_run, hinted, hinted_pair, idle, moves, pct, same_state, two_steps,
-                          with_autos)
+                          extra_diffs, forced_run, hinted, hinted_pair, idle, moves, pct, played_run, same_state, two_steps,
+                          used_since, with_autos)
     from .recent import Recent
     from .compare import card_costs, compare
     from .translate import Translator, Unsupported
@@ -1521,16 +1521,24 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                             f.write(json.dumps({"decision": len(sh.actions), "kind": kind, "floor": eng["run"]["floor"],
                                                 "moves": [m[2] for m in found], "followed": found[0][2]}) + "\n")
             else:
-                # Two clicks in one report: tried once per state the game shows (its playtime apart).
+                # Two clicks in one report, or more: tried once per state the game shows (its playtime apart).
                 sig = json.dumps({k: v for k, v in nxt["game_state"].items() if k != "playtime"}, sort_keys=True)
                 if sig != searched and not (sel is not None and (ended or sel.picked)):
                     searched = sig
-                    pair = two_steps(sh, lambda ep, x1, x2: hinted_pair(x1, x2, nxt, before) and not unexplained(ep, nxt),
-                                     open_moves) or two_steps(sh, lambda ep, x1, x2: not unexplained(ep, nxt), open_moves)
+                    # Several cards, each clicked while the one before resolved: the game stood still only behind them
+                    # all, and the bridge mod names them in order (`played_run`). Searched for first: the cards are
+                    # given, their targets alone are open, so the search is short and follows the cards the game used
+                    # in their order (the searches below take the first moves that leave the game's state).
+                    used = used_since(before, nxt["game_state"]) if before is not None else None
+                    cards = played_run(sh, lambda ep: not unexplained(ep, nxt), used, before, eng, open_moves) \
+                        if used and len(used) > 1 else None
+                    pair = None if cards else \
+                        two_steps(sh, lambda ep, x1, x2: hinted_pair(x1, x2, nxt, before) and not unexplained(ep, nxt),
+                                  open_moves) or two_steps(sh, lambda ep, x1, x2: not unexplained(ep, nxt), open_moves)
                     if pair:
                         (a1, x1, m1, o1), (a2, x2, m2, o2) = pair
                         found = [(a1, m1, x1, None, o1), (a2, m2, x2, nxt, o2)]
-                    else:
+                    elif not cards:
                         # A click and the env's own steps behind it, made before the game stood still (a turn's last
                         # card and its END TURN).
                         chain = with_autos(sh, lambda ep: not unexplained(ep, nxt), open_moves)
@@ -1538,12 +1546,25 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                             found = [(a, m, x, None, o) for a, x, m, o in chain[0]]
                             auto_made = (chain[1], nxt)
                         else:
-                            # Clicks through decisions of one move each that the state shows only at their end
-                            # (the Spire Heart's pages).
-                            run = forced_run(sh, lambda ep: not unexplained(ep, nxt))
-                            if run:
-                                found = [(a, m, x, None, o) for a, x, m, o in run[:-1]]
-                                found.append((run[-1][0], run[-1][2], run[-1][1], nxt, run[-1][3]))
+                            # (One card with a potion before it and END TURN behind it.)
+                            cards = played_run(sh, lambda ep: not unexplained(ep, nxt), used, before, eng, open_moves) \
+                                if used and len(used) == 1 else None
+                            if not cards:
+                                # Clicks through decisions of one move each that the state shows only at their end
+                                # (the Spire Heart's pages).
+                                run = forced_run(sh, lambda ep: not unexplained(ep, nxt))
+                                if run:
+                                    found = [(a, m, x, None, o) for a, x, m, o in run[:-1]]
+                                    found.append((run[-1][0], run[-1][2], run[-1][1], nxt, run[-1][3]))
+                    if cards:
+                        found = [(a, m, x, None, o) for a, x, m, o in cards[0]]
+                        if cards[1]:
+                            auto_made = (cards[1], nxt)
+                        else:
+                            found[-1] = found[-1][:3] + (nxt,) + found[-1][4:]
+                        if len(found) > 2:
+                            link.log(f"advisor: {len(found)} moves were made before the game stood still, at decision "
+                                     f"{len(sh.actions)} (floor {eng['run']['floor']}): followed")
             if ended is not None:
                 # The selection's picks and what ended it, in the order made: one report, the state the last one's (or
                 # the env's own steps' behind it, when the human made those too: the confirm of exactly so many cards).
