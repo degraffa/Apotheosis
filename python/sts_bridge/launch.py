@@ -850,6 +850,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--auto-pickup", action=argparse.BooleanOptionalAction, default=False,
                     help="while you play, take a reward screen's gold and potions by itself as the screen opens (the "
                          "release's behaviour). Default off (a local change): the item is marked and yours to click")
+    ap.add_argument("--auto-steps", action=argparse.BooleanOptionalAction, default=False,
+                    help="while you play, make every other step the simulator takes by itself for you (a hand "
+                         "selection's confirm, a chest's opening, Match and Keep's picks: the release's behaviour). "
+                         "Default off (a local change): the step is marked and yours to click")
     ap.add_argument("--hud-procs", type=int, default=4,
                     help="worker processes for the HUD's win estimates (default 4, at low priority; lower it if the "
                          "game stutters; 0: no estimates)")
@@ -967,9 +971,11 @@ def main(argv: list[str] | None = None) -> int:
     if advisor:
         job["advisor"] = True  # sts_bridge.advisor; left out under --no-advisor, the bridge as before
         if not args.auto_end_turn:
-            job["manual_end"] = True  # agent._play's hold_end; left out under --auto-end-turn, the bridge as released
+            job["manual_end"] = True  # agent._play's hold_step; left out under --auto-end-turn, the bridge as released
         if not args.auto_pickup:
             job["manual_claims"] = True  # agent._play's hold_claims; left out under --auto-pickup, the same
+        if not args.auto_steps:
+            job["manual_steps"] = True  # agent._play's hold_step for every other step of the env's own; the same
         job["advisor_port"] = port
         job["advisor_style"] = str(root / ADVISOR_STYLE)
     hud_port = port if args.hud and args.mode == "shadow" else None

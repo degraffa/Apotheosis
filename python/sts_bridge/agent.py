@@ -646,7 +646,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     track: it follows no further, and reports when the run ends in the game)."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
                           WIN_MOD_VERSION, WINIF_MOD_VERSION, autoplay,
-                          extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps, with_autos)
+                          extra_diffs, forced_run, hinted, hinted_pair, idle, moves, pct, same_state, two_steps,
+                          with_autos)
     from .recent import Recent
     from .compare import card_costs, compare
     from .translate import Translator, Unsupported
@@ -1008,19 +1009,64 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             m = m if m is None else getattr(link, "drain", lambda n: n)(m)
         return None
 
-    def hold_end(x: str):
-        """Under the human's hand the env's forced END TURN (no card to play, no potion to use) is theirs to click
-        (``job["manual_end"]``, launch's default; a local addition, 2026-12-04: the release's bridge sends it, and the
-        turn ends by itself): the bridge sends nothing, marks the button (`advisor.Advisor.forced`) and polls. Returns
-        the game's message once it shows the step made (the click was the human's: `before_auto`'s answer), None once
+    def hold_step(x: str, kind: str):
+        """Under the human's hand one of the env's own steps is theirs to click: the forced END TURN (no card to play,
+        no potion to use: ``job["manual_end"]``), and every other step the env takes by itself (a hand selection's
+        confirm, a chest's opening, Match and Keep's picks: ``job["manual_steps"]``). Both are launch's defaults and
+        local additions (the user, 2026-12-04: nothing is clicked for them): the release's bridge sends the step. The
+        bridge sends nothing, marks where the step is clicked (`advisor.Advisor.forced`) and polls. Returns the
+        game's message once it shows the step made (the click was the human's: `before_auto`'s answer), None once
         the key gave the run back to the network or the game closed (the bridge sends the step), or a string when
         something else was clicked (why the agent cannot go on: the env has taken ``x``, so no other move can be
-        followed from here)."""
+        followed from here). On a selection screen a state that is neither is waited on while the screen stays up:
+        the picked card was put back. It is marked to be picked again, the one pick that can be followed: the env
+        has taken it, and the real game puts a card that is put back at the end of the hand (seen in V2.3.4,
+        2026-12-04), an order of the hand no engine input leads to, so not even an env that had waited could follow
+        another card."""
         nonlocal msg
+        from .hud import describe
+
         before = sh.replica_state()
         post = sh.replica.copy()
         post.act(x)
-        strange, told = 0, False
+        end = x == "end" and kind == "COMBAT_TURN"
+        what = "the turn's end" if end else f"the game's own step {x!r} (at {kind})"
+        screen = (msg.get("game_state") or {}).get("screen_type")
+
+        def choices(m: dict) -> list:
+            """A selection's cards to pick from (CommunicationMod's list: the hand without the picked ones)."""
+            gs = m.get("game_state") or {}
+            hand = (gs.get("screen_state") or {}).get("hand")
+            return hand if hand is not None else (gs.get("combat_state") or {}).get("hand") or []
+
+        def at_step(m: dict) -> tuple[list, set]:
+            """At the step (a selection with its pick made): the cards left to pick from, and the picked ones."""
+            chosen = ((m.get("game_state") or {}).get("screen_state") or {}).get("selected") or []
+            return [c.get("uuid") for c in choices(m)], {c.get("uuid") for c in chosen} - {None}
+
+        stand, picked = at_step(msg)
+        strange, told, back = 0, False, None
+
+        def put_back(m: dict) -> str:
+            """The selection with the picked card back in hand: that card marked (once a state). Its state's key."""
+            ss = m["game_state"].get("screen_state") or {}
+            hand = choices(m)
+            ids = [c.get("uuid") for c in hand]
+            key = json.dumps([ss, ids], sort_keys=True, default=str)
+            if key != back:
+                # The card whose pick leaves the cards as they stood at the step; else the picked card itself, by its
+                # id (another card stands picked in its place: it is to be put back first).
+                k = next((k for k in range(len(ids)) if ids[:k] + ids[k + 1:] == stand), None)
+                if k is None:
+                    k = next((k for k, c in enumerate(hand) if c.get("uuid") in picked), None)
+                if k is not None:
+                    try:
+                        adv.forced(m, f"choose {k}", str(hand[k].get("name") or "the card you picked"),
+                                   "pick it again: a changed pick cannot be followed")
+                    except Exception:  # noqa: BLE001 - the display must never stop the run
+                        pass
+            return key
+
         while True:
             link.send(f"wait {POLL_FRAMES}")
             m = link.recv()
@@ -1029,15 +1075,22 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             m = getattr(link, "drain", lambda n: n)(m)
             m = between_acts(m) or m
             if "error" in m or not m.get("in_game", True) or "game_state" not in m:
-                return "the game left the run before the turn's end was clicked"
-            if not differs_safely(sh.replica, m):  # the game stands at the turn's end, waiting for the click
-                strange, msg = 0, m
+                return f"the game left the run before {what} was clicked"
+            if not differs_safely(sh.replica, m):  # the game stands at the step, waiting for the click
+                strange, msg, back = 0, m, None
+                stand, picked = at_step(m)
                 if autoplay(m):
                     return None
                 if not told and idle(m):
                     told = True
                     try:
-                        adv.forced(m, "end", "End turn")
+                        if end:
+                            adv.forced(m, "end", "End turn")
+                        else:
+                            gs = m["game_state"]  # (a copy: Match and Keep's translator remembers its flips)
+                            cmd = ethereal.grid_pick(x, before, gs) or \
+                                copy.deepcopy(tr).command(x, kind, before, gs, sh.replica.legal)
+                            adv.forced(m, cmd, describe(x, kind, gs, before), "yours to click")
                     except Exception:  # noqa: BLE001 - the display must never stop the run
                         pass
                 continue
@@ -1045,9 +1098,16 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 continue  # the click still resolves (the monsters' turn): its state comes with a later message
             if not differs_after(before, post, m):
                 return m
+            told = False  # (the mark is the standing state's: sent again when the game is back there)
+            if kind in ("HAND_SELECT", "GRID_SELECT") and m["game_state"].get("screen_type") == screen:
+                back = put_back(m)
+                continue
             strange += 1
             if strange >= LOST_POLLS and m["game_state"].get("screen_name") not in PEEK_SCREENS:
-                return f"something other than the turn's end was clicked where it was the only move ({x!r} was the env's)"
+                if back is not None:
+                    return ("another card than the one picked first was confirmed at a selection (the simulator has "
+                            "no step for a card put back: a pick can be made again, not changed)")
+                return f"something other than {what} was clicked where it was the only move ({x!r} was the env's)"
 
     def reward_key(item: dict) -> tuple:
         """What tells one item of the game's reward list from another."""
@@ -1325,6 +1385,13 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                         if chain:
                             found = [(a, m, x, None, o) for a, x, m, o in chain[0]]
                             auto_made = (chain[1], nxt)
+                        else:
+                            # Clicks through decisions of one move each that the state shows only at their end
+                            # (the Spire Heart's pages).
+                            run = forced_run(sh, lambda ep: not unexplained(ep, nxt))
+                            if run:
+                                found = [(a, m, x, None, o) for a, x, m, o in run[:-1]]
+                                found.append((run[-1][0], run[-1][2], run[-1][1], nxt, run[-1][3]))
             if found:
                 steps_ = found if found[0][3] is None else found[:1]
                 from .hud import describe
@@ -1381,7 +1448,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     # The env's own steps behind the human's last move that the human made too, in one report with it (`with_autos`):
     # how many are left, and the game's message after the last of them.
     auto_made = None
-    manual_end = bool(job.get("manual_end"))  # a forced END TURN under the human's hand is theirs to click (`hold_end`)
+    manual_end = bool(job.get("manual_end"))  # a forced END TURN under the human's hand is theirs to click (`hold_step`)
+    manual_steps = bool(job.get("manual_steps"))  # and so is every other step the env takes by itself
     manual_claims = bool(job.get("manual_claims"))  # a reward screen's gold and potions too (`hold_claims`)
     # The human's move whose input is the next: (its input, the game's message after it or None, how the env took it).
     human = None
@@ -1409,8 +1477,11 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             elif in_hand and not by_human:
                 chain = claims_ahead(x, i) if manual_claims and not humans else []
                 first = hold_claims(chain) if chain else before_auto(x)
-                if first is None and manual_end and x == "end" and kind == "COMBAT_TURN":
-                    first = hold_end(x)
+                # (a reward screen's claim that `hold_claims` left is held only where the claims are the human's:
+                # under --auto-pickup the bridge sends it, as the release does)
+                if first is None and (manual_end if x == "end" and kind == "COMBAT_TURN"
+                                      else manual_steps and (manual_claims or kind != "COMBAT_REWARD")):
+                    first = hold_step(x, kind)
                 if isinstance(first, str):
                     return lost_run(first, input=x)
                 if isinstance(first, tuple):

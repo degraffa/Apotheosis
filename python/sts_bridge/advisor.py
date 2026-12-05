@@ -368,6 +368,33 @@ def with_autos(sh, explains, first=None) -> tuple[list[tuple[int, str, bool, boo
     return None
 
 
+def forced_run(sh, explains, limit: int = 8) -> list[tuple[int, str, bool, bool]] | None:
+    """Several clicks through decisions that have one move each, which the game's state shows only at their end (the
+    Spire Heart's four pages: nothing the comparator reads tells one page from the next, so the first message that
+    differs is the map behind the last; a local addition, 2026-12-04: `two_steps` explains two clicks at most, and a
+    human who reached the Heart's door lost the advisor there): the moves (`moves`' tuples, three or more: one or two
+    are `advise`'s and `two_steps`'s) after which a copy of the replica is the game's state (``explains(episode)``),
+    or None. Each decision on the way must have exactly one move of the network's own and no auto-step behind it."""
+    try:
+        env, rep, run = sh.env.copy(), sh.replica.copy(), []
+        for _ in range(limit):
+            own = [m for m in _moves(env, env.observation()["mask"][0], rep.legal, lambda r=rep: json.loads(r.state_json()))
+                   if not m[2] and not m[3]]
+            if len(own) != 1:
+                return None
+            a, x, _, _ = own[0]
+            taken = len(env.inputs())
+            if env.step(a) or len(env.inputs()) != taken + 1:
+                return None
+            rep.act(x)
+            run.append(own[0])
+            if len(run) > 2 and explains(rep):
+                return run
+    except Exception:  # noqa: BLE001 - a step a copy refuses explains nothing
+        return None
+    return None
+
+
 def probabilities(logits, mask) -> np.ndarray:
     """The policy's probabilities over the actions (softmax of the masked logits; 0 where illegal)."""
     z = np.asarray(logits, dtype=np.float64)
@@ -678,9 +705,9 @@ class Advisor:
         return rec
 
     def forced(self, msg: dict, cmd: str, label: str, why: str = "the only move") -> None:
-        """The env's own next step left for the human to click (a forced END TURN: `agent._play`'s ``hold_end``; a
-        reward screen's gold or potion: ``hold_claims``): the one move there is, marked where CommunicationMod's
-        command ``cmd`` would click, with ``why`` beside its name in the panel."""
+        """The env's own next step left for the human to click (a forced END TURN, a selection's confirm, a chest:
+        `agent._play`'s ``hold_step``; a reward screen's gold or potion: ``hold_claims``): the one move there is,
+        marked where CommunicationMod's command ``cmd`` would click, with ``why`` beside its name in the panel."""
         self._style()
         self.auto, self.rec = False, None
         gs = msg.get("game_state") or {}
