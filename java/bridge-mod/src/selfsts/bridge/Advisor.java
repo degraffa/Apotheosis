@@ -107,6 +107,17 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   private static int deckKey = Input.Keys.C;
   static String deckKeyName = "C";
   static volatile boolean deckShown = true;
+  /**
+   * The suggestions' key ({@code -Dselfsts.hints.key}, default {@code H}) and whether they are shown ({@code
+   * -Dselfsts.hints=off} starts with them hidden): the marks on the game's UI and the panel's lines naming the
+   * network's choice while the human plays. Hidden, the agent still follows the game; the key shows them again at once.
+   * (A local addition to the released mod.)
+   */
+  public static final String HINTS_KEY_PROPERTY = "selfsts.hints.key";
+  public static final String HINTS_PROPERTY = "selfsts.hints";
+  private static int hintsKey = Input.Keys.H;
+  static String hintsKeyName = "H";
+  static volatile boolean hintsShown = !"off".equalsIgnoreCase(System.getProperty(HINTS_PROPERTY, "on"));
 
   /** One recommended action. */
   static final class Mark {
@@ -195,6 +206,16 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         deckKeyName = k.trim();
       } else {
         System.err.println("selfsts advisor: unknown key " + k + ", using C");
+      }
+    }
+    k = System.getProperty(HINTS_KEY_PROPERTY);
+    if (k != null && !k.trim().isEmpty()) {
+      int code = Input.Keys.valueOf(k.trim());
+      if (code > 0) {
+        hintsKey = code;
+        hintsKeyName = k.trim();
+      } else {
+        System.err.println("selfsts advisor: unknown key " + k + ", using H");
       }
     }
   }
@@ -362,8 +383,12 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     title.colors.add(autoplay ? "title" : "adv");
     title.texts.add("   " + keyName + (autoplay ? ": take over" : ": autoplay"));
     title.colors.add("dim");
+    if (!autoplay) {
+      title.texts.add("   " + hintsKeyName + (hintsShown ? ": hide hints" : ": show hints"));
+      title.colors.add("dim");
+    }
     out.add(title);
-    if (p.lines != null && p.auto == autoplay) {
+    if (p.lines != null && p.auto == autoplay && (autoplay || hintsShown)) {
       out.addAll(p.lines);
     }
     return out;
@@ -412,8 +437,11 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       if (inRun && live() && Gdx.input.isKeyJustPressed(deckKey)) {
         deckShown = !deckShown;
       }
+      if (inRun && live() && Gdx.input.isKeyJustPressed(hintsKey)) {
+        hintsShown = !hintsShown;
+      }
       Payload p = latest;
-      if (!inRun || p == null || !live() || p.marks.isEmpty() || p.auto || autoplay) {
+      if (!inRun || p == null || !live() || p.marks.isEmpty() || p.auto || autoplay || !hintsShown) {
         visible = false;
         return;
       }
