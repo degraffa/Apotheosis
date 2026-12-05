@@ -93,7 +93,8 @@ import java.util.List;
  * colour (blue by default); the panel's segments of colour {@code win} are drawn in it too ({@link #winColor}).
  *
  * <p><b>Render- and input-only.</b> Nothing of the game's is written: the hotkey flips this class's flag, the
- * drawing reads hitboxes and card positions. A failure turns the advisor's drawing off for the run.
+ * drawing reads hitboxes and card positions. A failure turns the advisor's drawing off for the run. (One exception:
+ * under a mark on the Proceed button, the button is shown and put in place at once: {@link ProceedNow}.)
  */
 public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber {
   public static final String AUTOPLAY_PROPERTY = "selfsts.autoplay";
@@ -855,6 +856,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         } else if (type == ChoiceScreenUtils.ChoiceType.HAND_SELECT) {
           box(AbstractDungeon.handCardSelectScreen.button.hb, m, rank);
         } else {
+          ProceedNow.now();  // (the button on screen and clickable as the mark comes, not a second later)
           box((Hitbox) ReflectionHacks.getPrivate(AbstractDungeon.overlayMenu.proceedButton, ProceedButton.class, "hb"), m, rank);
         }
         return;
