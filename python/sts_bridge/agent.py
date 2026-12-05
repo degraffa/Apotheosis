@@ -641,7 +641,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     track: it follows no further, and reports when the run ends in the game)."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
                           WIN_MOD_VERSION, autoplay,
-                          extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps)
+                          extra_diffs, hinted, hinted_pair, idle, moves, pct, same_state, two_steps, with_autos)
     from .recent import Recent
     from .compare import card_costs, compare
     from .translate import Translator, Unsupported
@@ -890,12 +890,12 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             msg = nxt
             waits += 1
 
-    def differs_at(ep, m: dict) -> list[str]:
+    def differs_at(ep, m: dict, any_order: bool | None = None) -> list[str]:
         """`differs` against the message ``m`` in place of the game's last."""
         nonlocal msg
         keep, msg = msg, m
         try:
-            return differs(ep)
+            return differs(ep, any_order)
         finally:
             msg = keep
 
@@ -906,6 +906,23 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             return differs_at(ep, m)
         except Exception as e:  # noqa: BLE001
             return [f"comparator exception ({type(e).__name__}: {e})"]
+
+    def differs_after(before: dict, ep, m: dict) -> list[str]:
+        """`differs_safely` of ``ep``, a copy of the replica after inputs of the human's that took it from state
+        ``before``, on message ``m``, with the exhaust pile compared in any order when those inputs ended a turn that
+        turns `EtherealOrder`'s tolerance on (`EtherealOrder.shuffled`). The loop turns the tolerance on only once it
+        applies the inputs, so until then a human's END TURN with two distinct exhausting cards in hand explained
+        nothing wherever the game exhausted them in the other order, and the agent lost track (a local fix,
+        2026-12-04; an input the human played before the turn's end may count once too often: the pile is then
+        compared as a multiset where its order was certain)."""
+        d = differs_safely(ep, m)
+        if d and not ethereal.active:
+            try:
+                if EtherealOrder.shuffled(before, json.loads(ep.state_json())):
+                    d = differs_at(ep, m, True)
+            except Exception:  # noqa: BLE001 - the strict differences stand
+                pass
+        return d
 
     def drained() -> dict | None:
         """The newest message already received and not yet read, or None (`Link.drain`)."""
@@ -947,7 +964,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 return None
             post = sh.replica.copy()
             post.act(x)
-            if not differs_safely(post, m):
+            if not differs_after(sh.replica_state(), post, m):
                 return m
             # A screen the player opened to look at something is waited on, as the pause loop waits on it.
             peek = m["game_state"].get("screen_name") in PEEK_SCREENS and m["game_state"].get("screen_name") != shown
@@ -958,6 +975,46 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             m = link.recv()
             m = m if m is None else getattr(link, "drain", lambda n: n)(m)
         return None
+
+    def hold_end(x: str):
+        """Under the human's hand the env's forced END TURN (no card to play, no potion to use) is theirs to click
+        (``job["manual_end"]``, launch's default; a local addition, 2026-12-04: the release's bridge sends it, and the
+        turn ends by itself): the bridge sends nothing, marks the button (`advisor.Advisor.forced`) and polls. Returns
+        the game's message once it shows the step made (the click was the human's: `before_auto`'s answer), None once
+        the key gave the run back to the network or the game closed (the bridge sends the step), or a string when
+        something else was clicked (why the agent cannot go on: the env has taken ``x``, so no other move can be
+        followed from here)."""
+        nonlocal msg
+        before = sh.replica_state()
+        post = sh.replica.copy()
+        post.act(x)
+        strange, told = 0, False
+        while True:
+            link.send(f"wait {POLL_FRAMES}")
+            m = link.recv()
+            if m is None:
+                return None
+            m = getattr(link, "drain", lambda n: n)(m)
+            if "error" in m or not m.get("in_game", True) or "game_state" not in m:
+                return "the game left the run before the turn's end was clicked"
+            if not differs_safely(sh.replica, m):  # the game stands at the turn's end, waiting for the click
+                strange, msg = 0, m
+                if autoplay(m):
+                    return None
+                if not told and idle(m):
+                    told = True
+                    try:
+                        adv.forced(m, "end", "End turn")
+                    except Exception:  # noqa: BLE001 - the display must never stop the run
+                        pass
+                continue
+            if not idle(m):
+                continue  # the click still resolves (the monsters' turn): its state comes with a later message
+            if not differs_after(before, post, m):
+                return m
+            strange += 1
+            if strange >= LOST_POLLS and m["game_state"].get("screen_name") not in PEEK_SCREENS:
+                return f"something other than the turn's end was clicked where it was the only move ({x!r} was the env's)"
 
     def state_message() -> dict | None:
         """The game's state after a reply that held none (a refused command): asked for, the newest taken."""
@@ -977,8 +1034,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         message, override, note)`` (env action ``action``, taken unmasked when ``masked``, the engine input ``x`` it
         applies, in place of its own under ``override``, the game's message after it, and a line for the log panel
         where the choice was not the network's; two when two clicks came as one report, the first's message then
-        None), or a report (the game left the run)."""
-        nonlocal msg
+        None), or a report (the game left the run). ``auto_made`` is set when the game's state also holds the env's own
+        steps behind the last of them (`with_autos`: every move's message is then None, the state being the steps')."""
+        nonlocal msg, auto_made
         if autoplay(msg):
             adv.mode(True)
             return None
@@ -994,7 +1052,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
 
         def unexplained(ep, m: dict) -> list[str]:
             """What engine episode ``ep`` leaves different from the game's message ``m`` (none: it explains it)."""
-            return differs_safely(ep, m) or extra_diffs(json.loads(ep.state_json()), m)
+            return differs_after(eng, ep, m) or extra_diffs(json.loads(ep.state_json()), m)
 
         # The game's state at this decision: the message in hand when it is the replica's (after a human's last input
         # the settle may have left a later one: a click already made, which the loop below explains), else the first
@@ -1083,6 +1141,13 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     if pair:
                         (a1, x1, m1, o1), (a2, x2, m2, o2) = pair
                         found = [(a1, m1, x1, None, o1), (a2, m2, x2, nxt, o2)]
+                    else:
+                        # A click and the env's own steps behind it, made before the game stood still (a turn's last
+                        # card and its END TURN).
+                        chain = with_autos(sh, lambda ep: not unexplained(ep, nxt), open_moves)
+                        if chain:
+                            found = [(a, m, x, None, o) for a, x, m, o in chain[0]]
+                            auto_made = (chain[1], nxt)
             if found:
                 steps_ = found if found[0][3] is None else found[:1]
                 from .hud import describe
@@ -1136,6 +1201,10 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     took = None  # the free kill the bridge took at the last decision (its first input's step says so)
     searched = None  # the search at the last decision (its first input's step says so)
     humans: list = []  # the human's moves not yet taken (`advise`)
+    # The env's own steps behind the human's last move that the human made too, in one report with it (`with_autos`):
+    # how many are left, and the game's message after the last of them.
+    auto_made = None
+    manual_end = bool(job.get("manual_end"))  # a forced END TURN under the human's hand is theirs to click (`hold_end`)
     # The human's move whose input is the next: (its input, the game's message after it or None, how the env took it).
     human = None
     # The inputs in hand are a human's action's (their own input and the env's auto-steps behind it): whatever goes
@@ -1153,8 +1222,16 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             kind = sh.replica.kind
             if x not in sh.replica.legal:
                 return fail(f"the env's input {x!r} is not legal on the replica", input=x)
-            if in_hand and not by_human:
+            if in_hand and not by_human and auto_made is not None and not humans:
+                # The human made this step of the env's with their own click, in one report (`with_autos`): nothing
+                # is sent, and the game's message is the last of these steps'.
+                left, made = auto_made
+                auto_made = (left - 1, made) if left > 1 else None
+                by_human, after_human, human_how, note = True, made if left == 1 else None, "auto", None
+            elif in_hand and not by_human:
                 first = before_auto(x)
+                if first is None and manual_end and x == "end" and kind == "COMBAT_TURN":
+                    first = hold_end(x)
                 if isinstance(first, str):
                     return lost_run(first, input=x)
                 if first is not None:  # the human made the env's own next step themselves

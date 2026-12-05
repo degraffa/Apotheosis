@@ -799,6 +799,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--advise", action="store_true",
                     help="start the run with you playing (the advisor's key, P, gives it to the network); raises the "
                          f"default --timeout to {ADVISE_TIMEOUT:.0f} s")
+    ap.add_argument("--auto-end-turn", action=argparse.BooleanOptionalAction, default=False,
+                    help="while you play, end the turn by itself once no card can be played and no potion used (the "
+                         "release's behaviour). Default off (a local change): the End Turn button is marked and the "
+                         "turn's end is yours to click")
     ap.add_argument("--hud-procs", type=int, default=4,
                     help="worker processes for the HUD's win estimates (default 4, at low priority; lower it if the "
                          "game stutters; 0: no estimates)")
@@ -915,6 +919,8 @@ def main(argv: list[str] | None = None) -> int:
     port = free_udp_port() if (args.hud or w_model or advisor) and args.mode == "shadow" else None
     if advisor:
         job["advisor"] = True  # sts_bridge.advisor; left out under --no-advisor, the bridge as before
+        if not args.auto_end_turn:
+            job["manual_end"] = True  # agent._play's hold_end; left out under --auto-end-turn, the bridge as released
         job["advisor_port"] = port
         job["advisor_style"] = str(root / ADVISOR_STYLE)
     hud_port = port if args.hud and args.mode == "shadow" else None

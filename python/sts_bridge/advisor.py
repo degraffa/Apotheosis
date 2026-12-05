@@ -296,6 +296,60 @@ def two_steps(sh, explains, first=None) -> list[tuple[int, str, bool, bool]] | N
     return None
 
 
+def with_autos(sh, explains, first=None) -> tuple[list[tuple[int, str, bool, bool]], int] | None:
+    """A click whose env's own steps the human made too before the game stood still (a turn's last card and the END
+    TURN it forces, pressed while the card resolved: `two_steps` leaves a first move with an auto-step behind it out,
+    and a human who ends their own turns makes exactly that pair; a local addition, 2026-12-04): the moves (`moves`'
+    tuples: one, or two when another click came before it) and how many of the env's auto-steps behind the last of
+    them the game's state already holds (``explains(episode)``: a copy of the replica after them is the game's
+    state), or None."""
+    def after(env, replica, move):
+        """Copies of the env and the replica after ``move`` and the env's auto-steps behind it, or None (it ends the
+        episode)."""
+        a, x, m, o = move
+        c = env.copy()
+        if c.step(a, m, x if o else None):
+            return None
+        r = replica.copy()
+        r.act(x)
+        return c, r, c.inputs()[1:]
+
+    def held(replica, autos) -> int:
+        """How many of ``autos`` the game's state already holds (0: it is not explained by any number of them)."""
+        ep = replica.copy()
+        for n, x in enumerate(autos, 1):
+            ep.act(x)
+            if explains(ep):
+                return n
+        return 0
+
+    for m1 in first if first is not None else moves(sh):
+        try:
+            got = after(sh.env, sh.replica, m1)
+            if got is None:
+                continue
+            c1, r1, autos = got
+            if autos:
+                n = held(r1, autos)
+                if n:
+                    return [m1], n
+                continue
+            second = _moves(c1, c1.observation()["mask"][0], r1.legal, lambda r=r1: json.loads(r.state_json()))
+        except Exception:  # noqa: BLE001 - a move a copy refuses explains nothing
+            continue
+        for m2 in second:
+            try:
+                got = after(c1, r1, m2)
+                if got is None or not got[2]:
+                    continue
+                n = held(got[1], got[2])
+                if n:
+                    return [m1, m2], n
+            except Exception:  # noqa: BLE001
+                continue
+    return None
+
+
 def probabilities(logits, mask) -> np.ndarray:
     """The policy's probabilities over the actions (softmax of the masked logits; 0 where illegal)."""
     z = np.asarray(logits, dtype=np.float64)
@@ -498,6 +552,18 @@ class Advisor:
             lines[0].append(["  (free kill)", "dim"])
         return {"decision": len(sh.actions), "kind": kind, "floor": gs.get("floor"), "top": top, "options": options,
                 "marks": marks, "lines": lines}
+
+    def forced(self, msg: dict, cmd: str, label: str) -> None:
+        """The env's own next step left for the human to click (a forced END TURN: `agent._play`'s ``hold_end``): the
+        one move there is, marked where CommunicationMod's command ``cmd`` would click."""
+        self._style()
+        self.auto, self.rec = False, None
+        gs = msg.get("game_state") or {}
+        hand = [c.get("uuid") for c in (gs.get("combat_state") or {}).get("hand") or []]
+        lines = [[["", "dim"], [label, "adv"], ["  the only move", "dim"]]] if self.style["lines"] else []
+        self._send({"auto": False, "screen": gs.get("screen_type") or "", "floor": gs.get("floor", -1),
+                    **({"hand": hand} if gs.get("combat_state") else {}),
+                    "marks": [{"cmd": cmd, "p": 1.0}], **({"lines": lines} if lines else {})})
 
     def played(self, action: int, x: str, label: str | None = None) -> None:
         """The human played env action ``action`` (engine input ``x``): recorded against the recommendation."""
