@@ -145,8 +145,9 @@ every output matches.
 
 ### Building from source
 
-**This fork always does**: its engine has one more switch than the release's (`sts.chest_auto`: off for a run a human
-plays, so the advisor can follow a closed chest that is walked past), `pyproject.toml` already names
+**This fork always does**: its engine has two more switches than the release's (`sts.chest_auto` and
+`sts.claims_auto`: off for a run a human plays, so the advisor can follow a closed chest that is walked past, and a
+reward screen's gold, potions, relics and cards taken in any order), `pyproject.toml` already names
 `self-sts-engine = { path = "engine" }`, and `uv sync` (which `./play` runs) compiles the engine the first time, about a
 minute. Rust must be on the `PATH` for that (`~/.cargo/bin`).
 
@@ -185,6 +186,20 @@ agent), `agent.log` and `game.log`.
 
 **Don't click in the game window while the network plays.** The agent drives the game through CommunicationMod, and a
 click of yours can end the run. To take over, press P.
+
+**With `--advise` this fork keeps the game open when the run ends** (`--no-stay`: closed at the result, as the
+release). The victory or death screen, the score and the main menu are the game's own; the table is printed as soon as
+the run is over. At the main menu, Play then shows a fourth panel beside Standard, Daily Climb and Custom: **Advised**,
+the next run with the network's suggestions (the same character and ascension, a new seed; its records in a folder of
+its own, listed in the first run's `session.ndjson`). A run started any other way is the game's alone: it is not
+followed. Close the game to end the session.
+
+Two more options of this fork's `--advise`: `--match-refresh` draws at the display's refresh rate instead of 60 frames
+a second (smooth on a 120 or 144 Hz display), and the key `T` in the game turns **search-backed suggestions** on and
+off: the pick the full search would make ("Playing with the search" below; it needs that section's `.venv-torch` and
+checkpoints, `--search-hints off` never starts it). The network's own pick is shown at once, `...` above it while the
+search runs and `search` once it has answered, typically within half a second, some decisions several seconds; when
+the search prefers another option the mark moves there.
 
 ## Playing with the search (97%)
 

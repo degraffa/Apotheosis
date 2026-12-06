@@ -70,6 +70,10 @@ from .shadow import rules_of
 # The bridge mod's version with the advisor (``selfsts.autoplay``, the hotkey, the marks).
 ADVISOR_MOD_VERSION = 13
 POLL_FRAMES = 6  # the pause loop's ``wait`` (0.1 s at 60 fps): how soon a click or the key is seen
+# The search-backed suggestion (`sts_bridge.searchhint`; the bridge mod's version 23: its key, a mark's ``note``): the
+# note on the network's choice while the search runs, and on the search's once it is there.
+SEARCH_MOD_VERSION = 23
+SEARCH_PENDING, SEARCH_DONE = "...", "search"
 LOST_POLLS = 30  # idle polls of a state no move explains before the agent says it has lost track (about 3 s)
 HAND_WAITS = 3  # polls a human's last input settles for before the pause loop takes the difference (`agent._play`)
 THOUGHT = 0.3  # seconds of the agent's own choice past which it asks whether the key was pressed meanwhile
@@ -150,6 +154,21 @@ def autoplay(msg: dict | None) -> bool:
     advisor: the agent plays)."""
     mod = ((msg or {}).get("game_state") or {}).get("selfsts") or {}
     return bool(mod.get("autoplay", True))
+
+
+# The last payload's ``seq`` of this process's advisors: the mod tells a new payload by its seq differing from the one
+# it shows, so the next run's first must not repeat one of the run before (`agent.next_run`).
+_SEQ = [0]
+
+
+def search_asked(msg: dict | None) -> bool | None:
+    """Whether the game says the search-backed suggestions are asked for (the bridge mod's ``selfsts.search``, its key;
+    version 23: an older mod has no key and never asks). None for a message without the game's state: the advisor's
+    own flag stands until the next one that has it (`Advisor.search_wanted`)."""
+    gs = (msg or {}).get("game_state")
+    if gs is None:
+        return None
+    return bool((gs.get("selfsts") or {}).get("search", False))
 
 
 def idle(msg: dict | None) -> bool:
@@ -415,6 +434,36 @@ def forced_run(sh, explains, limit: int = 8) -> list[tuple[int, str, bool, bool]
             run.append(own[0])
             if len(run) > 2 and explains(rep):
                 return run
+    except Exception:  # noqa: BLE001 - a step a copy refuses explains nothing
+        return None
+    return None
+
+
+def ended_turns(sh, explains, limit: int = 20) -> list[tuple[int, str, bool, bool]] | None:
+    """END TURN pressed turn after turn with nothing played between, before the game stood still once (a local
+    addition, 2026-12-05: a fight given up, END TURN held or hit as fast as the turns come; the bridge mod then calls
+    no state of those turns still, and the first that is still is the death screen or a later turn. `two_steps`
+    explains two clicks and `played_run` needs a card): the END TURNs (`moves`' tuples, three or more) after which a
+    copy of the replica is the game's state (``explains(episode)``), or None. No auto-step of the env's may stand
+    between them (a decision the env would take itself is one the human took: not read here)."""
+    try:
+        env, rep, run = sh.env.copy(), sh.replica.copy(), []
+        for _ in range(limit):
+            end = [m for m in _moves(env, env.observation()["mask"][0], rep.legal, lambda r=rep: json.loads(r.state_json()))
+                   if m[1] == "end" and not m[3]]
+            if len(end) != 1:
+                return None
+            a, x, _, _ = end[0]
+            taken = len(env.inputs())
+            done = env.step(a)
+            if len(env.inputs()) != taken + 1:
+                return None
+            rep.act(x)
+            run.append(end[0])
+            if len(run) > 2 and explains(rep):
+                return run
+            if done:
+                return None
     except Exception:  # noqa: BLE001 - a step a copy refuses explains nothing
         return None
     return None
@@ -809,14 +858,24 @@ class Advisor:
     """The agent's side of the advisor's display (module docs). ``net``: the policy's numpy network (None: no
     recommendation, the mode line alone); ``take``: the bridge's free-kill take on the recommendation; ``win``: what
     `winif`'s workers load (``model``, ``w_model``, ``v_model``, ``take``; for tests ``policy`` and ``values``
-    ``"simple"``, ``procs``), or None: no win rates."""
+    ``"simple"``, ``procs``), or None: no win rates; ``search``: what the search's worker is started with
+    (`searchhint.available`'s: the torch interpreter and the search's job keys), or None: no search-backed suggestions.
+
+    **The search-backed suggestion** (`search_wanted`: the bridge mod's key turns it on and off). At each decision the
+    human has, the network's choice is marked at once, as ever, with the note `SEARCH_PENDING`; the search's worker is
+    asked for its action there, and when the answer comes for the decision still on show, the mark is the search's:
+    the same one with the note `SEARCH_DONE` where the search agrees, else the search's action first and the
+    network's own behind it as an alternative. A decision the search does not root (a forced row, a kind the recipe
+    leaves to the network) keeps the network's mark without a note. The bridge's free-kill take stands over both (a
+    free kill is taken whatever the search says, as autoplay does), and nothing is asked where the shadow is only
+    looked ahead (`Ahead`: the worker mirrors the shadow itself). A click before the answer simply leaves it unread."""
 
     def __init__(self, port: int | None, net=None, take: bool = False, out: Path | None = None, log=None,
-                 style_path: str | Path | None = None, win: dict | None = None):
+                 style_path: str | Path | None = None, win: dict | None = None, search: dict | None = None):
         self.sender = Sender(port) if port else None
         self.net, self.take = net, take
         self.log = log or (lambda m: None)
-        self.seq = 0
+        self.seq = _SEQ[0]  # (the next run of a launch that stays open goes on where the last stopped: `close`)
         self.last: dict | None = None  # the payload on show (the keepalive's)
         self.auto: bool | None = None
         self.style_path = Path(style_path) if style_path else None
@@ -840,6 +899,18 @@ class Advisor:
         self.win_off = False
         self.win_said = False
         self.win_errors: set[str] = set()  # the workers' errors already said in the log (each once, a handful at most)
+        # The search-backed suggestion (class docs): what the worker starts with, whether the human asks for it, the
+        # client (started the first time it is asked for), why it is off for the run if it failed, the shadow and the
+        # option builder of the recommendation on show (`_recommend`), and the run's counts.
+        self.search = dict(search) if search else None
+        self.search_on = False
+        self.search_client = None
+        self.search_failed: str | None = None
+        self.search_errors = 0
+        self._search_sh = None
+        self._build = self._alike = None
+        self._answer: tuple[int, dict] | None = None  # the worker's latest answer, not yet looked at (`search_wanted`)
+        self.searches = {"asked": 0, "answered": 0, "searched": 0, "changed": 0, "seconds": []}
         self.lock = threading.Lock()
         self.stop = threading.Event()
         self.thread = threading.Thread(target=self._loop, name="advisor", daemon=True)
@@ -879,6 +950,9 @@ class Advisor:
         """The payload on show in the current style, with the log panel's rows (the lock held)."""
         adv = self.last["adv"]
         adv["style"] = {**{k: self.style[k] for k in MOD_STYLE}, "win": self.style["win_color"]}
+        if self.search is not None:  # (what the mod's key for the search-backed suggestions reads)
+            adv["search"] = "failed" if self.search_failed else "off" if self.search_client is None else \
+                self.search_client.state
         adv.pop("deck", None)
         if self.style["deck"]:
             # How to draw the deck panel: the mod reads the cards from the game's piles itself.
@@ -956,6 +1030,11 @@ class Advisor:
             self.log(f"advisor: no recommendation at decision {len(sh.actions)} ({type(e).__name__}: {e})")
             rec = None
         self.rec = rec
+        self._search_sh = sh if win else None
+        # The search is asked for this decision (below): the network's choice says so while it runs.
+        ask = win and rec is not None and self._search_open(rec)
+        if ask and rec["marks"]:
+            rec["marks"][0]["note"] = SEARCH_PENDING
         hand = [c.get("uuid") for c in (gs.get("combat_state") or {}).get("hand") or []]
         body = {"auto": False, "screen": gs.get("screen_type") or "", "floor": gs.get("floor", -1),
                 **({"hand": hand} if gs.get("combat_state") else {}),
@@ -965,7 +1044,205 @@ class Advisor:
             rec["seq"] = self.seq
             if win:
                 self._win_start(sh, rec)
+            if ask:
+                self._search_start(sh, rec)
         return rec
+
+    # ---- the search-backed suggestion (`sts_bridge.searchhint`) ---------------------------------
+    def search_wanted(self, on: bool | None, sh=None) -> None:
+        """The human asks for the search-backed suggestions, or no longer does (the mod's ``selfsts.search``, read by
+        the agent at every message: the pause loop's polls). Turned on, the worker is started if it is not there yet
+        (``sh``: the shadow, for its config and seed) and the recommendation on show is searched at once; turned off,
+        a search under way is left unread. The worker's answer is taken up here too, in the agent's own thread (the
+        reader thread only keeps it: the mark of an action not among those shown is made from the shadow's state)."""
+        with self.lock:
+            answer, self._answer = self._answer, None
+        if answer is not None:
+            self._search_apply(*answer)
+        if on is None:  # (a message that does not say: `search_asked`)
+            return
+        on = bool(on) and self.search is not None and self.search_failed is None
+        if on == self.search_on:
+            return
+        self.search_on = on
+        self.log(f"advisor: search-backed suggestions {'on' if on else 'off'}")
+        rec, own = self.rec, self._search_sh
+        if on:
+            if sh is not None:
+                self._search_client(sh)
+            if rec is not None and own is not None and rec.get("decision") == len(own.actions) and self._search_open(rec):
+                with self.lock:
+                    self._note(rec, SEARCH_PENDING)
+                self._search_start(own, rec)
+        elif rec is not None:
+            with self.lock:
+                if rec.pop("search_job", None) is not None:
+                    self._note(rec, None)
+
+    def _search_open(self, rec: dict) -> bool:
+        """Whether the search is asked at the decision of ``rec``: it is on, there are options to choose from, and the
+        bridge's free-kill take does not stand there already."""
+        return self.search_on and self.search is not None and self.search_failed is None and bool(rec.get("options")) \
+            and not rec.get("free_kill") and "search" not in rec
+
+    def _search_client(self, sh):
+        """The worker's client, started the first time (its networks load in the worker: nothing here waits)."""
+        if self.search_client is None:
+            from . import searchhint
+
+            self.search_client = searchhint.Client(
+                self.search["python"], {"cfg": sh.cfg, "seed": sh.seed_u64, "job": self.search["job"]}, self._searched,
+                self._search_state, self.win_out / "advisor_search_worker.log" if self.win_out else None)
+            self.log("advisor: the search-backed suggestions' worker is starting (sts_bridge.searchhint)")
+            self._redress()
+        return self.search_client
+
+    def _search_state(self, state: str, detail) -> None:
+        """The worker is ready, or failed (the client's reader thread): said in the log and to the mod."""
+        try:
+            if state == "ready":
+                self.log(f"advisor: the search is loaded ({detail.get('device')}, {detail.get('seconds')} s)")
+            else:
+                self._search_fail(str(detail))
+            self._redress()
+        except Exception:  # noqa: BLE001 - the display must never stop the run (nor kill the reader thread)
+            pass
+
+    def _search_fail(self, why: str) -> None:
+        if self.search_failed is None:
+            self.search_failed = why
+            self.search_on = False
+            self.log(f"advisor: no search-backed suggestions this run ({why})")
+        with self.lock:
+            rec = self.rec
+            if rec is not None and rec.pop("search_job", None) is not None:
+                self._note(rec, None)
+
+    def _redress(self) -> None:
+        """The payload on show sent again as it is (the same ``seq``), for what `_dress` says of the search."""
+        with self.lock:
+            if self.last is not None:
+                self._dress()
+                if self.sender is not None:
+                    self.sender.send(self.last)
+
+    def _note(self, rec: dict, note: str | None) -> None:
+        """The note on the first mark of ``rec`` set or taken off, and the payload sent again if ``rec`` is the one
+        on show (the same ``seq``: nothing fades in again). The lock is held."""
+        if not rec.get("marks"):
+            return
+        if note is None:
+            rec["marks"][0].pop("note", None)
+        else:
+            rec["marks"][0]["note"] = note
+        if self.last is not None and self.last["adv"].get("seq") == rec.get("seq"):
+            self.last["adv"]["marks"] = rec["marks"]
+            if rec.get("lines"):
+                self.last["adv"]["lines"] = rec["lines"]
+            self._dress()
+            if self.sender is not None:
+                self.sender.send(self.last)
+
+    def _search_start(self, sh, rec: dict) -> None:
+        """Asks the worker for the search's action at the decision of ``rec`` (its answer arrives at `_searched`).
+        Never raises: a failure turns the search off for the run."""
+        try:
+            from .estimate import snapshot
+
+            client = self._search_client(sh)
+            snap = snapshot(sh, [list(r) for r in sh.rng_sets])
+            with self.lock:  # (`_searched` reads the job's id under the lock: an answer that came at once finds it)
+                rec["search_job"] = client.submit(snap)
+                rec["search_t0"] = time.monotonic()
+                self.searches["asked"] += 1
+        except BaseException as e:  # noqa: BLE001 - the display must never stop the run (a Rust panic neither)
+            from .estimate import recoverable
+
+            if not recoverable(e):
+                raise
+            self._search_fail(f"{type(e).__name__}: {e}")
+
+    def _searched(self, jid: int, res: dict) -> None:
+        """The worker's answer (the client's reader thread): kept for the agent's next poll (`search_wanted`)."""
+        with self.lock:
+            self._answer = (jid, res)
+
+    def _search_apply(self, jid: int, res: dict) -> None:
+        """The worker's answer shown, if it is of the recommendation still on show (the agent's thread)."""
+        try:
+            with self.lock:
+                rec = self.rec
+                if rec is None or rec.get("search_job") != jid or self.last is None \
+                        or self.last["adv"].get("seq") != rec.get("seq"):
+                    return
+                del rec["search_job"]
+                st = self.searches
+                st["answered"] += 1
+                if "error" in res:
+                    self.search_errors += 1
+                    if self.search_errors <= 5:
+                        self.log(f"advisor: the search at decision {rec['decision']} failed: {res['error']}")
+                    rec["search"] = {"error": res["error"]}
+                    self._note(rec, None)
+                    return
+                a, sec = int(res["action"]), round(time.monotonic() - rec["search_t0"], 3)
+                rec["search"] = {"action": a, "policy": int(res["policy"]), "searched": bool(res["searched"]), "seconds": sec}
+                if not res["searched"]:
+                    self._note(rec, None)
+                    return
+                st["searched"] += 1
+                st["seconds"].append(sec)
+                if a == rec["top"] or (self._alike is not None and self._alike(a, rec["top"])):
+                    # (The search's move: the mark's own, or another copy of the same card at the same target.)
+                    if a != rec["top"]:
+                        rec["search"]["same_card"] = True
+                    rec["lines"] = self._lines(rec)
+                    self._note(rec, SEARCH_DONE)
+                    return
+                if not self._retop(rec, a):
+                    self._note(rec, None)
+                    return
+                st["changed"] += 1
+                # The mark moved: a payload of its own (the marks fade in at their new place).
+                self.seq += 1
+                adv = self.last["adv"]
+                adv["seq"] = rec["seq"] = self.seq
+                adv["marks"] = rec["marks"]
+                if rec["lines"]:
+                    adv["lines"] = rec["lines"]
+                self._dress()
+                if self.sender is not None:
+                    self.sender.send(self.last)
+        except Exception as e:  # noqa: BLE001 - the display must never stop the run
+            self.log(f"advisor: a search's answer was not shown ({type(e).__name__}: {e})")
+
+    def _retop(self, rec: dict, a: int) -> bool:
+        """The search's action ``a`` made the first option and the first mark of ``rec``, the network's own choice the
+        next (the lock is held). False, and nothing changed, when ``a`` is no option that can be shown."""
+        was = rec["top"]
+        i = next((i for i, o in enumerate(rec["options"]) if o["action"] == a), None)
+        if i is None:
+            made = self._build(a) if self._build is not None else None
+            if made is None:
+                return False
+            option, mark, text = made
+        else:
+            option, text = rec["options"].pop(i), rec["shown"].pop(i)[1]
+            j = next((j for j, m in enumerate(rec["mark_actions"]) if m == a), None)
+            mark = None if j is None else rec["marks"].pop(j)
+            if j is not None:
+                rec["mark_actions"].pop(j)
+        for m in rec["marks"]:
+            m.pop("note", None)
+        rec["options"].insert(0, option)
+        rec["shown"] = [(0, text)] + [(k + 1, t) for k, (_, t) in enumerate(rec["shown"])]
+        if mark is not None:
+            mark["note"] = SEARCH_DONE
+            rec["marks"].insert(0, mark)
+            rec["mark_actions"].insert(0, a)
+        rec["top"], rec["policy_top"] = a, was
+        rec["lines"] = self._lines(rec)
+        return True
 
     # ---- the win rate if an option is taken (`sts_bridge.winif`) --------------------------------
     def _win_start(self, sh, rec: dict) -> None:
@@ -1058,11 +1335,17 @@ class Advisor:
             lines.append(line)
         if rec.get("free_kill") and lines:
             lines[0].append(["  (free kill)", "dim"])
+        found = rec.get("search") or {}
+        if found.get("searched") and lines:
+            lines[0].append(["  (search)", "dim"])
+            if rec.get("policy_top") is not None and len(lines) > 1 and rec["options"][1]["action"] == rec["policy_top"]:
+                lines[1].append(["  (the network alone)", "dim"])
         return lines
 
     def _recommend(self, sh, gs: dict, kind: str, cands, command, eng) -> dict | None:
         if (kind == "MATCH_GAME" and getattr(sh, "match_rule", False)) or (
-                kind == "CHEST" and getattr(sh, "chest_rule", False) and sh.rule_pick() is not None):
+                kind == "CHEST" and getattr(sh, "chest_rule", False) and sh.rule_pick() is not None) or (
+                kind == "COMBAT_REWARD" and getattr(sh, "claim_rule", False) and sh.rule_pick() is not None):
             return self._match_rule(sh, gs, kind, cands, command, eng)
         if self.net is None or not cands:
             return None
@@ -1084,19 +1367,43 @@ class Advisor:
         order = order[: max(1, int(self.style["max_marks"]))]
         hand = (gs.get("combat_state") or {}).get("hand") or []
         marks, mark_actions, options, shown = [], [], [], []
-        for rank, a in enumerate(order):
-            x = inputs.get(a)
+
+        def build(a: int):
+            """Action ``a`` as an option, its mark (None without a command) and its percent as text; None when it is
+            no move of the network's here. (Kept for the search's action, which may be none of those shown.)"""
+            x = inputs.get(int(a))
             if x is None:
-                continue
-            label = describe(x, kind, gs, eng)
-            options.append({"action": a, "input": x, "p": round(float(p[a]), 4), "label": label})
-            shown.append((rank, pct(p[a])))
-            cmd = command(x)
+                return None
+            option = {"action": int(a), "input": x, "p": round(float(p[a]), 4), "label": describe(x, kind, gs, eng)}
+            cmd, mark = command(x), None
             if cmd:
                 mark = {"cmd": cmd, "p": round(float(p[a]), 3)}
                 tok = x.split()
                 if tok[0] == "play" and int(tok[1]) < len(hand) and hand[int(tok[1])].get("uuid"):
                     mark["uuid"] = hand[int(tok[1])]["uuid"]
+            return option, mark, pct(p[a])
+
+        def alike(a: int, b: int) -> bool:
+            """Two plays of identical cards at one target: one move, whichever copy is named (the search's network
+            and this one break such a tie their own way)."""
+            xa, xb = inputs.get(int(a)), inputs.get(int(b))
+            if xa is None or xb is None:
+                return False
+            ta, tb = xa.split(), xb.split()
+            if ta[0] != "play" or tb[0] != "play" or ta[2] != tb[2] or max(int(ta[1]), int(tb[1])) >= len(hand):
+                return False
+            ca, cb = hand[int(ta[1])], hand[int(tb[1])]
+            return {k: v for k, v in ca.items() if k != "uuid"} == {k: v for k, v in cb.items() if k != "uuid"}
+
+        self._build, self._alike = build, alike
+        for rank, a in enumerate(order):
+            made = build(a)
+            if made is None:
+                continue
+            option, mark, text = made
+            options.append(option)
+            shown.append((rank, text))
+            if mark is not None:
                 marks.append(mark)
                 mark_actions.append(a)
         # (``mark_actions``: each mark's option, and ``shown``: each option's rank among the policy's choices and its
@@ -1113,7 +1420,11 @@ class Advisor:
         win rate to show, and a flip of another card is no disagreement with the network for the log panel.
 
         A closed chest the env leaves to the human (`shadow.Shadow.chest_rule`) likewise: the chest is marked (the
-        rule opens it, as the release's env does by itself), and the game's Skip Chest button is followed too."""
+        rule opens it, as the release's env does by itself), and the game's Skip Chest button is followed too.
+
+        A reward screen's gold or potion the env leaves to the human (`shadow.Shadow.claim_rule`) likewise: the item
+        the rule claims next is marked, "yours to take" as before the env left it (`forced`), and the screen's other
+        items may be taken first."""
         a = sh.rule_pick()
         x = dict(cands).get(a) if a is not None else None
         if x is None:
@@ -1121,7 +1432,7 @@ class Advisor:
         cmd = command(x)
         label = describe(x, kind, gs, eng)
         # (The boss chest has no such button: its relics are skipped once it is open.)
-        note = "  any card may be flipped" if kind == "MATCH_GAME" else \
+        note = "  any card may be flipped" if kind == "MATCH_GAME" else "  yours to take" if kind == "COMBAT_REWARD" else \
             "" if gs.get("room_type") == "TreasureRoomBoss" else "  (Skip Chest leaves it closed)"
         lines = [[["", "dim"], [label, "adv"], [note, "dim"]]] if self.style["lines"] else []
         return {"decision": len(sh.actions), "kind": kind, "floor": gs.get("floor"), "top": a, "options": [],
@@ -1151,7 +1462,10 @@ class Advisor:
             self.records.write(json.dumps({
                 "decision": rec["decision"] if rec else None, "kind": rec["kind"] if rec else None,
                 "floor": rec["floor"] if rec else None, "played": action, "input": x, "label": label,
-                "agreed": bool(agreed), "options": rec["options"] if rec else None}) + "\n")
+                "agreed": bool(agreed), "options": rec["options"] if rec else None,
+                # (The search's answer at the decision, when it was asked and came before the click: its action, the
+                # network's own, whether the decision was searched, the seconds from the ask to the answer.)
+                **({"search": rec["search"]} if rec and rec.get("search") else {})}) + "\n")
         self.rec = None
 
     def lost(self, why: str) -> None:
@@ -1164,16 +1478,25 @@ class Advisor:
                               [["The network plays and suggests no more this run", "dim"]]]})
 
     def summary(self) -> dict:
-        return {"human_decisions": self.followed[1], "agreed": self.followed[0]}
+        out = {"human_decisions": self.followed[1], "agreed": self.followed[0]}
+        if self.searches["asked"]:
+            sec = sorted(self.searches["seconds"])
+            out["search"] = {**{k: self.searches[k] for k in ("asked", "answered", "searched", "changed")},
+                             "median_s": sec[len(sec) // 2] if sec else None,
+                             "p90_s": sec[min(len(sec) - 1, int(0.9 * len(sec)))] if sec else None,
+                             **({"failed": self.search_failed} if self.search_failed else {})}
+        return out
 
     def close(self) -> None:
+        _SEQ[0] = max(_SEQ[0], self.seq)
         self.stop.set()
         self.thread.join(timeout=2.0)
-        if self.win_client is not None:
-            try:
-                self.win_client.close()
-            except Exception:  # noqa: BLE001
-                pass
+        for client in (self.win_client, self.search_client):
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:  # noqa: BLE001
+                    pass
         if self.sender is not None:
             self.sender.close()
         if self.records is not None:
@@ -1207,4 +1530,5 @@ def from_job(job: dict, net, link) -> Advisor | None:
     if not job.get("advisor"):
         return None
     return Advisor(job.get("advisor_port"), net=net, take=bool(job.get("take_free_kills")), out=Path(job["out"]),
-                   log=link.log, style_path=job.get("advisor_style"), win=win_of(job, net))
+                   log=link.log, style_path=job.get("advisor_style"), win=win_of(job, net),
+                   search=job.get("search_hints") if net is not None else None)

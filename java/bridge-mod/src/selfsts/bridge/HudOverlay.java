@@ -254,6 +254,7 @@ public class HudOverlay implements RenderSubscriber {
     List<Line> lines = o.has("lines") ? parse(o) : null;
     WPanel w = o.has("w") ? WPanel.parse(o.get("w")) : null;
     boolean adv = o.has("adv") && Advisor.accept(o.get("adv"));
+    boolean menu = o.has("menu") && AdvisedRun.accept(o.get("menu"));  // (version 24: the agent waits at the main menu)
     long now = System.nanoTime();
     if (lines != null) {
       latest = lines;
@@ -263,7 +264,7 @@ public class HudOverlay implements RenderSubscriber {
       latestW = w;
       receivedWAt = now;
     }
-    return lines != null || w != null || adv;
+    return lines != null || w != null || adv || menu;
   }
 
   /** The payload's lines, or null when it is not one (any exception: malformed). */

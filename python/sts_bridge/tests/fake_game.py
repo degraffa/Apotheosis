@@ -561,6 +561,7 @@ class FakeGame:
         self.played: list[str] = []  # the uuid of each card a command or a click played (the cards a card plays apart)
         self.played_turns: list[int] = []  # the turn each was played in (the mod's version 22)
         self.played_targets: list[int] = []  # the monster each was aimed at, -1 for none (the same version)
+        self.search = False  # the search-backed suggestions' key (the mod's version 23: ``selfsts.search``)
         self.human_inputs: list[tuple[int, str]] = []
         # This combat's shuffled exhaust sets: positions in the engine's exhaust pile, in the game's
         # order (a state's ordinals are its own, so positions are what carries over between states).
@@ -703,6 +704,8 @@ class FakeGame:
             if self.mod >= 22:
                 mod["played"]["turns"] = self.played_turns[-kept:]
                 mod["played"]["targets"] = self.played_targets[-kept:]
+            if self.mod >= 23:
+                mod["search"] = self.search
             if self.mod >= 20:
                 mod["hand_order"] = True  # the bridge mod's HandOrderPatch: a card put back returns to its place
             if self.mod >= 14 and self.ep.kind == "COMBAT_REWARD":

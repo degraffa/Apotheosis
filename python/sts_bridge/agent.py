@@ -141,8 +141,20 @@ class Link:
         self.log_file = open(out / "agent.log", "a", buffering=1)
         self.t0 = time.monotonic()
         self.t_recv: float | None = None  # the wall clock when the last message arrived (`SoulRace`)
+        self.quiet = False  # messages are not logged (`next_run`'s polls of the main menu, hours of them)
         self.inbox: queue.Queue = queue.Queue()
         threading.Thread(target=self._read, name="link", daemon=True).start()
+
+    def retarget(self, out: Path) -> None:
+        """The next run's folder (`next_run`): its messages and its log go there, their clock from now."""
+        for f in (self.messages, self.log_file):
+            try:
+                f.close()
+            except OSError:
+                pass
+        self.messages = open(out / "messages.ndjson", "a", buffering=1)
+        self.log_file = open(out / "agent.log", "a", buffering=1)
+        self.t0 = time.monotonic()
 
     def _read(self) -> None:
         while True:
@@ -158,7 +170,8 @@ class Link:
         self.log_file.write(f"[{time.monotonic() - self.t0:8.2f}] {msg}\n")
 
     def send(self, command: str) -> None:
-        self.messages.write(json.dumps({"t": round(time.monotonic() - self.t0, 3), "to_game": command}) + "\n")
+        if not self.quiet:
+            self.messages.write(json.dumps({"t": round(time.monotonic() - self.t0, 3), "to_game": command}) + "\n")
         sys.stdout.write(command + "\n")
         sys.stdout.flush()
 
@@ -168,7 +181,8 @@ class Link:
             self.inbox.put(item)  # the game closed stdin: every later `recv` says so too
             return None
         self.t_recv = t
-        self.messages.write(json.dumps({"t": round(t - self.t0, 3), "from_game": json.loads(line)}) + "\n")
+        if not self.quiet:
+            self.messages.write(json.dumps({"t": round(t - self.t0, 3), "from_game": json.loads(line)}) + "\n")
         return json.loads(line)
 
     def recv(self) -> dict | None:
@@ -560,7 +574,8 @@ def run_shadow(job: dict, link: Link) -> dict:
     # are env decisions there (`Shadow`'s ``match_picks``), so any card the human flips is followed; under the rule each
     # pick was the env's own and only the rule's card could be. Autoplay still plays the rule (`Shadow.rule_pick`).
     sh = Shadow(job["seed_long"], job["ascension"], env_base=env_base, stop=stop, final_act=final_act,
-                free_kill=False, match_picks=bool(job.get("advisor") and job.get("manual_steps")))
+                free_kill=False, match_picks=bool(job.get("advisor") and job.get("manual_steps")),
+                claims=bool(job.get("advisor") and job.get("manual_claims")))
     if policy == "net":
         # Schema minors only append (notes/design.md "Interface freeze"): an older checkpoint
         # reads a newer env's tables at its own offsets. Values can still move: 1.20 changes
@@ -683,9 +698,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     move outside the env's rules explains, or that stays unexplained, is said on the panel (the agent has lost
     track: it follows no further, and reports when the run ends in the game)."""
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
-                          WIN_MOD_VERSION, WINIF_MOD_VERSION, Ahead, Selection, autoplay,
+                          WIN_MOD_VERSION, WINIF_MOD_VERSION, Ahead, Selection, autoplay, ended_turns,
                           extra_diffs, forced_run, hinted, hinted_pair, idle, moves, pct, played_run, same_state, two_steps,
-                          used_since, used_targets, used_turns, with_autos)
+                          search_asked, used_since, used_targets, used_turns, with_autos)
     from .recent import Recent
     from .compare import card_costs, compare
     # The pause loop's polls are a tenth of a second whatever the game's frame cap (`launch --match-refresh`: 120
@@ -1325,6 +1340,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         if autoplay(msg):
             adv.mode(True)
             return None
+        adv.search_wanted(search_asked(msg), sh)
         kind, eng = sh.replica.kind, sh.replica_state()
         open_moves = moves(sh, eng)
         cands = [(a, x) for a, x, masked, override in open_moves if not masked and not override]
@@ -1419,6 +1435,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 return report("the game closed stdin")
             nxt = getattr(link, "drain", lambda m: m)(nxt)
             nxt = between_acts(nxt) or nxt
+            # The search-backed suggestions' key, and the search's answer for the decision on show (`Advisor.search_wanted`).
+            adv.search_wanted(search_asked(nxt), sh)
             if "error" in nxt or not nxt.get("in_game", True) or "game_state" not in nxt:
                 # `wait` refused or the run left (the main menu): nothing more to follow.
                 return report("the game left the run while you played" + (f" (the agent had lost track: {lost})" if lost else ""),
@@ -1559,6 +1577,13 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                                 # Clicks through decisions of one move each that the state shows only at their end
                                 # (the Spire Heart's pages).
                                 run = forced_run(sh, lambda ep: not unexplained(ep, nxt))
+                                if not run and kind == "COMBAT_TURN":
+                                    # END TURN pressed turn after turn with nothing played (a fight given up).
+                                    run = ended_turns(sh, lambda ep: not unexplained(ep, nxt))
+                                    if run:
+                                        link.log(f"advisor: END TURN was pressed {len(run)} times before the game stood "
+                                                 f"still, at decision {len(sh.actions)} (floor {eng['run']['floor']}): "
+                                                 "followed")
                                 if run:
                                     found = [(a, m, x, None, o) for a, x, m, o in run[:-1]]
                                     found.append((run[-1][0], run[-1][2], run[-1][1], nxt, run[-1][3]))
@@ -3206,24 +3231,118 @@ def choose_random(policy: str, mask, rng) -> int:
     return int(rng.choice(legal, p=w / w.sum()))
 
 
+# `next_run`: how often the main menu is asked for its state, and how often the agent says it waits (the bridge mod
+# offers the advised run's panel while a packet is no older than 2.5 s: its `AdvisedRun.READY_NANOS`).
+MENU_POLL = 0.2
+MENU_BEAT = 0.5
+# The bridge mod's version with the main menu's panel (`AdvisedRun`, a local addition).
+MENU_MOD_VERSION = 24
+
+
+def menu_text(job: dict) -> dict:
+    """What the advised run's panel says (the bridge mod's `AdvisedRun`): its title and its description."""
+    who = str(job.get("character", "ironclad")).replace("_", " ").title()
+    return {"title": "Advised", "text": f"The {who} at Ascension {job['ascension']} on a new seed, with the network's "
+                                        "suggestions as you play."}
+
+
+def next_run(job: dict, link: Link, first: Path, rng=None) -> dict | None:
+    """Under ``job["stay"]`` (launch ``--stay``; a local addition, 2026-12-05: launch used to close the game at the
+    run's result, over the victory or the death screen): the run is over and the game stays open. Its end screens and
+    its main menu are the game's own; the agent sends nothing but ``state`` and says on the overlay's port that it
+    waits (``{"menu": ...}``), and the bridge mod then shows the advised run as a fourth panel of the main menu's Play
+    screen. A click there (``selfsts_menu.requests`` in the menu's message) is the next run: the job again with a new
+    seed and a folder of its own beside the first run's (named in ``first``'s ``session.ndjson`` for launch), the link's
+    logs moved there. A run started any other way (Standard, a saved run continued) is not followed: the agent waits
+    for the main menu again. Returns the next run's job, or None when the game closed."""
+    import random
+
+    from . import seeds
+    from .hud import Sender
+
+    stay = job["stay"]
+    sender = Sender(job["advisor_port"]) if job.get("advisor_port") else None
+    link.log("the game stays open: the main menu's Play screen offers the next advised run (the fourth panel)")
+    link.quiet = True
+    seen, said, beat, other = int(job.get("menu_requests", 0)), None, 0.0, False
+    try:
+        while True:
+            link.send("state")
+            msg = link.recv()
+            if msg is None:
+                return None
+            msg = link.drain(msg)
+            now = time.monotonic()
+            if sender is not None and now - beat >= MENU_BEAT:
+                sender.send({"menu": menu_text(job)})
+                beat = now
+            if "error" in msg or msg.get("in_game"):
+                # The run's end screens, or a run the game started by itself (Standard, Continue): not the agent's.
+                gs = msg.get("game_state") or {}
+                if not other and gs.get("screen_type") != "GAME_OVER" and gs.get("seed") != job["seed_long"]:
+                    other = True
+                    link.log("a run was started without the advisor (not the Play screen's advised panel): not followed")
+                time.sleep(0.5)
+                continue
+            other = False
+            menu = msg.get("selfsts_menu")
+            if menu is None:
+                if said is None:
+                    said = "old"
+                    link.log(f"the bridge mod is older than version {MENU_MOD_VERSION}: no advised run from the main menu")
+                time.sleep(1.0)
+                continue
+            n = int(menu.get("requests", 0))
+            if n > seen and "start" in msg.get("available_commands", []):
+                break
+            time.sleep(MENU_POLL)
+    finally:
+        link.quiet = False
+        if sender is not None:
+            sender.close()
+    seed_long = (rng or random.SystemRandom()).getrandbits(63) or 1
+    seed = seeds.get_string(seed_long)
+    out = Path(stay["runs"]) / f"{stay['name']}_{int(time.time())}"
+    while out.exists():  # (two runs within a second: tests)
+        out = out.with_name(out.name + "x")
+    out.mkdir(parents=True)
+    nxt = {**job, "seed": seed, "seed_long": seeds.get_long(seed), "out": str(out), "actions": [], "menu_requests": n}
+    (out / "job.json").write_text(json.dumps(nxt, indent=2) + "\n")
+    link.retarget(out)
+    link.log(f"agent: the next advised run: {nxt}")
+    with open(first / "session.ndjson", "a") as f:
+        f.write(str(out) + "\n")
+    return nxt
+
+
 def main() -> int:
     job_path = Path(sys.argv[1])
     job = json.loads(job_path.read_text())
-    out = Path(job["out"])
+    first = out = Path(job["out"])
     link = Link(out)
     link.log(f"agent up: {job}")
     sys.stdout.write("ready\n")
     sys.stdout.flush()
-    try:
-        result = {"log": run_log, "shadow": run_shadow}[job["mode"]](job, link)
-    except Exception:
-        link.log(traceback.format_exc())
-        result = {"ok": False, "why": "agent exception", "trace": traceback.format_exc()}
-    link.log(f"result: {result}")
-    tmp = out / "result.json.tmp"
-    tmp.write_text(json.dumps(result, indent=2) + "\n")
-    tmp.rename(out / "result.json")
-    return 0
+    while True:
+        try:
+            result = {"log": run_log, "shadow": run_shadow}[job["mode"]](job, link)
+        except Exception:
+            link.log(traceback.format_exc())
+            result = {"ok": False, "why": "agent exception", "trace": traceback.format_exc()}
+        link.log(f"result: {result}")
+        tmp = out / "result.json.tmp"
+        tmp.write_text(json.dumps(result, indent=2) + "\n")
+        tmp.rename(out / "result.json")
+        if not job.get("stay") or job["mode"] != "shadow":
+            return 0
+        try:
+            job = next_run(job, link, first)
+        except Exception:
+            link.log(traceback.format_exc())
+            return 0
+        if job is None:
+            return 0
+        out = Path(job["out"])
 
 
 if __name__ == "__main__":

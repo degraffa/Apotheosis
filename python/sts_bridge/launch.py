@@ -626,7 +626,7 @@ def opacity_spec(text: str) -> float:
 
 
 def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open_portal: bool = False,
-                autoplay: bool = True, panels: bool = True, win_opacity: float | None = None,
+                autoplay: bool = True, panels: bool = True, win_opacity: float | None = None, search_on: bool = False,
                 hand_order: bool = True) -> list[str]:
     """The game's JVM command: the game's own Java by its path, ModTheSpire's jar and the launcher's on the class path,
     and the launcher (`LAUNCH_CLASS`) told where the game's jar and the game folder's ``mods/`` are: it sets
@@ -637,7 +637,8 @@ def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open
     human playing (``autoplay`` off: the bridge mod's `Advisor`, version 13; ``--advise``). ``panels`` off: the
     advisor's own panel, the deck's and the log's start hidden (the mod's keys O, C and L show them; a local
     addition, as ``win_opacity``: the win-probability panel's box, 0.1 to 1; ``hand_order`` off: a card put back at
-    a hand selection goes to the end of the hand, as in the unmodded game: the mod's `HandOrderPatch`, version 20).
+    a hand selection goes to the end of the hand, as in the unmodded game: the mod's `HandOrderPatch`, version 20;
+    ``search_on``: the search-backed suggestions start asked for, the mod's key T, version 23).
     Every path by `jvm_path`
     (ValueError where Windows' Java cannot read one; the paths exist by then: `gamedir.prepare` ran). On Windows also
     ``-Dfile.encoding=UTF-8``: CommunicationMod writes the game's state to the agent in the JVM's default charset
@@ -656,6 +657,7 @@ def jvm_command(files: gamedir.GameFiles, game: Path, hud_port: int | None, open
         *([] if panels else ["-Dselfsts.panel=off", "-Dselfsts.deck=off", "-Dselfsts.log=off"]),
         *([] if win_opacity is None else [f"-Dselfsts.win.opacity={win_opacity:g}"]),
         *([] if hand_order else ["-Dselfsts.hand.order=vanilla"]),
+        *(["-Dselfsts.search=on"] if search_on else []),
         "-cp",
         f"{jvm_path(files.modthespire)}{os.pathsep}{jvm_path(files.launcher)}",
         LAUNCH_CLASS,
@@ -765,6 +767,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--timeout", type=float, default=None,
                     help=f"seconds before the game is closed (default {TIMEOUT['run']:.0f}, {TIMEOUT['act']:.0f} with --act1)")
     ap.add_argument("--keep-open", action="store_true", help="leave the game running after the result")
+    ap.add_argument("--stay", action=argparse.BooleanOptionalAction, default=None,
+                    help="with the advisor: the game stays open when a run ends (a local addition). Its victory or "
+                         "death screens and the main menu are the game's own, the agent waits at the main menu, and "
+                         "the Play screen there offers the next advised run as a fourth panel beside Standard, Daily "
+                         "Climb and Custom (the same character and ascension, a new seed; the bridge mod's version "
+                         "24). launch then ends when the game is closed. Default: on with --advise, else off (the "
+                         "game is closed at the run's result, as released)")
     ap.add_argument("--no-check-jar", dest="check_jar", action="store_false",
                     help="play on any game jar (desktop-1.0.jar). Without it a build other than the one the engine was "
                          "checked against (V2.2, data/profile/jar.sha256) plays with a note when it is V2.2 or newer, and "
@@ -828,6 +837,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help=f"worker processes for a root's lines (default {SEARCH_PROCS}; 0: in the agent's process; the "
                          "choices are the same, only the time differs)")
     ap.add_argument("--search-seed", type=int, default=0, help="the search's determinization seed (default 0)")
+    ap.add_argument("--search-hints", choices=("auto", "on", "off"), default="auto",
+                    help="with the advisor: the search-backed suggestions (sts_bridge.searchhint, a local addition): "
+                         "while you play, the move the full-strength search would make (--search full's: the same "
+                         "recipe, checkpoints and torch environment) is worked out beside the agent and marked in "
+                         "place of the network's own once it is there (a fraction of a second for most moves on a "
+                         "GPU, seconds for some). The key T in the game turns them on and off. auto (default): set up "
+                         "when the torch environment and the checkpoints are there, off until the key; on: start "
+                         "with them on (refused when they are not there); off: not set up")
     ap.add_argument("--search-recipe", default=None,
                     help="--search full: the recipe's search settings as JSON (critic_rows --search-kw's keys; default "
                          "models/torch/recipe_full.json; its network paths are replaced by --search-torch-dir's files)")
@@ -1006,6 +1023,8 @@ def main(argv: list[str] | None = None) -> int:
         # seed says nothing of a run a human plays). --predict-auto leaves the choice to the agent (`run_shadow`).
         job["predict"] = False
     advisor = args.advisor and args.mode == "shadow"
+    stay = advisor and (args.stay if args.stay is not None else args.advise)
+    search_hints = None  # (what the launch line says of the search-backed suggestions: set with the advisor's job keys)
     # The overlay's one port (the JVM's -Dselfsts.hud.port): the HUD's packets, the W display's and the advisor's go there.
     port = free_udp_port() if (args.hud or w_model or advisor) and args.mode == "shadow" else None
     if advisor:
@@ -1018,6 +1037,23 @@ def main(argv: list[str] | None = None) -> int:
             job["manual_steps"] = True  # agent._play's hold_step for every other step of the env's own; the same
         job["advisor_port"] = port
         job["advisor_style"] = str(root / ADVISOR_STYLE)
+        if stay:
+            # agent.main's `next_run`: the agent outlives the run and starts the next from the main menu; left out
+            # without --stay, the bridge as before.
+            job["stay"] = {"name": args.name, "runs": str(root / "runs/bridge")}
+        if args.search_hints != "off" and args.policy == "net" and job.get("search") != "full":
+            from . import searchhint
+
+            hint, why = searchhint.available(root, args.search_torch_dir, args.search_recipe)
+            if hint is not None:
+                hint["job"].update(search_device=args.search_device, search_seed=args.search_seed)
+                job["search_hints"] = hint  # sts_bridge.searchhint; left out without the torch environment
+                search_hints = "on" if args.search_hints == "on" else "off until the key T"
+            elif args.search_hints == "on":
+                print(f"[launch] --search-hints on: {why}", flush=True)
+                return 2
+            else:
+                search_hints = f"not set up ({why})"
     hud_port = port if args.hud and args.mode == "shadow" else None
     if hud_port:
         job["hud_port"] = hud_port  # sts_bridge.hud (--hud); left out by default, the bridge as before
@@ -1063,7 +1099,8 @@ def main(argv: list[str] | None = None) -> int:
     env["PYTHONPATH"] = str(root / "python") + (os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else "")
     try:
         cmd = jvm_command(files, game, port, args.open_portal, autoplay=not args.advise, panels=args.panels,
-                          win_opacity=args.win_opacity, hand_order=args.keep_hand_order)
+                          win_opacity=args.win_opacity, hand_order=args.keep_hand_order,
+                          search_on=args.search_hints == "on" and "search_hints" in job)
     except ValueError as e:
         print(f"[launch] {e}", flush=True)
         return 2
@@ -1081,8 +1118,10 @@ def main(argv: list[str] | None = None) -> int:
           f"{f' and from {Path(v_model).name} at each turn of a fight' if v_model else ''}"
           f"{f' ({DEFAULT_V_NOTE})' if v_shown_default and DEFAULT_V_NOTE else ''}"
           f"{search_line(search) if search else ''}"
-          f"{', the advisor on (K in the game window lists its keys: P you play / the network plays, H the suggestions, O the options, C the deck, L the last rooms)' if advisor else ''}"
+          f"{', the advisor on (K in the game window lists its keys: P you play / the network plays, H the suggestions, T the search-backed ones, O the options, C the deck, L the last rooms)' if advisor else ''}"
+          f"{f', search-backed suggestions {search_hints}' if search_hints else ''}"
           f"{', starting with you playing' if args.advise else ''}"
+          f"{', the game stays open after the run (the main menu then offers the next advised run; --no-stay: closed at the result)' if stay else ''}"
           + (f", {cap} frames a second with vsync, the display's {refresh:g} Hz (--no-match-refresh: 60)" if cap else "")
           + (f", full screen {full[0]}x{full[1]} (--no-fullscreen: a window)" if full else
              f", window {sized[0][0]}x{sized[0][1]}" + {"kept": " (kept from the last launch; --window WxH changes it)",
@@ -1097,38 +1136,63 @@ def main(argv: list[str] | None = None) -> int:
     human = False
     rc = 2
     agent_log = AgentLog(out / "agent.log")
+
+    def summarize(folder: Path) -> None:
+        if args.summary:
+            try:
+                from . import summary
+
+                summary.report(folder)
+            except Exception as e:  # the table is for watching: never fail the run over it
+                print(f"[launch] no summary: {type(e).__name__}: {e}", flush=True)
+
+    # --stay: the agent's later runs of this launch, one folder a line (`agent.next_run` writes them here as each
+    # begins); `cur` is the run in hand, `idle` says its result is in and the agent waits at the main menu.
+    session, runs_seen, cur, idle, summed = out / "session.ndjson", 0, out, False, False
     try:
         while True:
             agent_log.poll()
-            if result_path.exists():
+            if not idle and result_path.exists():
                 agent_log.poll()  # the lines logged since the loop's last poll, before the result
                 result = json.loads(result_path.read_text())
                 print(f"[launch] result: {json.dumps(result)}", flush=True)
                 rc = 0 if result.get("ok") else 1
-                break
+                if not stay:
+                    break
+                summarize(cur)
+                idle, summed = True, True
+                print("[launch] the game stays open: its end screens and main menu are yours; Play there offers the "
+                      "next advised run. Close the game to end.", flush=True)
+            if idle and session.exists():
+                names = [line for line in session.read_text().splitlines() if line.strip()]
+                if len(names) > runs_seen:
+                    cur, runs_seen = Path(names[runs_seen]), runs_seen + 1
+                    agent_log, result_path = AgentLog(cur / "agent.log"), cur / "result.json"
+                    idle, summed, human, rc = False, False, False, 2
+                    started = time.monotonic()
+                    deadline = started + (ADVISE_TIMEOUT if args.advise else args.timeout)
+                    print(f"[launch] {cur.name}: the next advised run", flush=True)
             if proc.poll() is not None:
                 agent_log.poll()
-                print(f"[launch] the game exited (rc {proc.returncode}) without a result; see {out / 'game.log'}")
+                if idle:
+                    print("[launch] the game was closed", flush=True)
+                else:
+                    print(f"[launch] the game exited (rc {proc.returncode}) without a result; see {cur / 'game.log'}")
                 break
-            if not human and (out / "human").exists():
+            if not human and (cur / "human").exists():
                 # The key handed the run to a human (the agent's marker): the timeout is a human's from here.
                 human, deadline = True, max(deadline, started + ADVISE_TIMEOUT)
-            if time.monotonic() > deadline:
+            if not idle and time.monotonic() > deadline:  # (no timeout at the main menu: the game is the human's there)
                 agent_log.poll()
-                print(f"[launch] timeout after {max(args.timeout, ADVISE_TIMEOUT) if human else args.timeout:.0f} s; see {out}")
+                print(f"[launch] timeout after {max(args.timeout, ADVISE_TIMEOUT) if human else args.timeout:.0f} s; see {cur}")
                 break
             time.sleep(0.5)
     finally:
         agent_log.poll()
         if not args.keep_open and proc.poll() is None:
             stop_game(proc)
-    if args.summary:
-        try:
-            from . import summary
-
-            summary.report(out)
-        except Exception as e:  # the table is for watching: never fail the run over it
-            print(f"[launch] no summary: {type(e).__name__}: {e}", flush=True)
+    if not summed:
+        summarize(cur)
     return rc
 
 

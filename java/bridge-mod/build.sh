@@ -34,8 +34,16 @@
 #   a second label above its probability's, in the style's `win` colour (blue); the panel's `win` segments in it too.
 # - Advisor's version 21 (a local addition): the key K (or F1) shows the list of the overlay's keys in the middle of
 #   the window (HudOverlay.renderKeys); the panels' titles name no key any more (the advisor's title line with three
-#   key hints ran past its box); H and P say what they did in a notice that fades. `selfsts.hints` and `selfsts.keys`
-#   report the suggestions' and the list's state.
+#   key hints ran past its box); P says what it did in a notice that fades (H did too, until the user asked for
+#   that notice to go: what H did is on the screen). `selfsts.hints` and `selfsts.keys` report the suggestions' and the
+#   list's state.
+# - Advisor's version 23 (a local addition): the key T asks for the search-backed suggestions and takes the wish back
+#   (`selfsts.search`; python/sts_bridge/searchhint.py); a mark's `note` is a third label above its others ("...", "search").
+# - AdvisedRun (version 24, a local addition): with an agent waiting at the main menu (launch --stay: the game is no
+#   longer closed at a run's end) the Play screen has a fourth panel, the advised run; a click is counted in
+#   `selfsts_menu.requests` of CommunicationMod's message of the main menu, and the agent starts the next run.
+#   (The mod is built without parameter names: a patch takes `__instance`, the method's own arguments and `__result`
+#   alone, and reads a private field by reflection. ModTheSpire refuses a `___field` parameter here.)
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar
 #   (installed as ext-tools/lib/SelfStsLaunch.jar): it points ModTheSpire at the game's jar and the mods' folder where
 #   they are and calls its Loader, so the bridge links nothing (python/sts_bridge/launch.py jvm_command). Not a mod and

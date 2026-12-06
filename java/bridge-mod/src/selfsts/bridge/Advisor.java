@@ -141,6 +141,20 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   static String hintsKeyName = "H";
   static volatile boolean hintsShown = !"off".equalsIgnoreCase(System.getProperty(HINTS_PROPERTY, "on"));
   /**
+   * The search-backed suggestions' key ({@code -Dselfsts.search.key}, default {@code T}) and whether they are asked
+   * for ({@code -Dselfsts.search=on} starts with them on; version 23): the mod only says so ({@code selfsts.search} on
+   * every message), the agent then asks its search for the move at each decision the human has and marks that one
+   * once it is there (python/sts_bridge/searchhint.py). The payload's {@code search} says what the agent has: absent,
+   * no search is set up and the key only says so; {@code off}, {@code loading}, {@code ready}, {@code failed}. A mark's
+   * {@code note} is a short text drawn above its other labels ({@code search}: the move is the search's; {@code ...}:
+   * the search is still running). (A local addition to the released mod.)
+   */
+  public static final String SEARCH_KEY_PROPERTY = "selfsts.search.key";
+  public static final String SEARCH_PROPERTY = "selfsts.search";
+  private static int searchKey = Input.Keys.T;
+  static String searchKeyName = "T";
+  static volatile boolean searchOn = "on".equalsIgnoreCase(System.getProperty(SEARCH_PROPERTY, "off"));
+  /**
    * The key that lists this overlay's keys ({@code -Dselfsts.keys.key}, default {@code K}; F1 does the same) and
    * whether the list is shown ({@link #keys}). The panels name no key of their own since version 21 (the user,
    * 2026-12-05: the advisor's title line with its three key hints ran past its box; "we can remove button hints in
@@ -184,6 +198,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     String uuid;
     /** The win rate if the action is taken, as text (version 19), or null: not known (yet). */
     String win;
+    /** A short text above the other labels (version 23: the search's), or null. */
+    String note;
   }
 
   /** The agent's payload ({@code adv}), immutable once parsed. */
@@ -195,6 +211,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     String screen = "";
     int floor = -1;
     List<String> hand;
+    /** What the agent has of the search-backed suggestions (version 23), or null: none set up. */
+    String search;
     final List<Mark> marks = new ArrayList<>();
     List<HudOverlay.Line> lines;
     /** The run's last rooms ({@link LogPanel}; version 14), or null. */
@@ -220,6 +238,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     boolean target;
     float p;
     String win;
+    String note;
     /** A target's spot: the card or the box it is the target of (the same mark's). */
     Spot source;
     /** A mark with a target: what it does at its card or box ({@code play}, {@code potion use}). Marks alike there,
@@ -303,6 +322,16 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         deckKeyName = k.trim();
       } else {
         System.err.println("selfsts advisor: unknown key " + k + ", using C");
+      }
+    }
+    k = System.getProperty(SEARCH_KEY_PROPERTY);
+    if (k != null && !k.trim().isEmpty()) {
+      int code = Input.Keys.valueOf(k.trim());
+      if (code > 0) {
+        searchKey = code;
+        searchKeyName = k.trim();
+      } else {
+        System.err.println("selfsts advisor: unknown key " + k + ", using T");
       }
     }
     k = System.getProperty(HINTS_KEY_PROPERTY);
@@ -410,6 +439,10 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
           p.hand.add(h.getAsString());
         }
       }
+      if (o.has("search") && o.get("search").isJsonPrimitive()) {
+        String st = o.get("search").getAsString();
+        p.search = st.isEmpty() || st.length() > 12 ? null : st;
+      }
       if (o.has("marks")) {
         for (JsonElement me : o.getAsJsonArray("marks")) {
           if (p.marks.size() >= MAX_MARKS) {
@@ -430,6 +463,10 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
           if (mo.has("win") && mo.get("win").isJsonPrimitive()) {  // (anything else costs the mark its win alone)
             String w = mo.get("win").getAsString();
             m.win = w.isEmpty() || w.length() > 12 ? null : w;
+          }
+          if (mo.has("note") && mo.get("note").isJsonPrimitive()) {
+            String w = mo.get("note").getAsString();
+            m.note = w.isEmpty() || w.length() > 16 ? null : w;
           }
           p.marks.add(m);
         }
@@ -544,6 +581,11 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     List<String[]> rows = new ArrayList<>();
     rows.add(new String[] {hintsKeyName, hintsShown ? "Hide the suggestions" : "Show the suggestions"});
     rows.add(new String[] {keyName, autoplay ? "Take the run over from the network" : "Hand the run to the network"});
+    String search = latest.search;
+    rows.add(new String[] {searchKeyName, search == null ? "Search-backed suggestions: not set up"
+        : "failed".equals(search) ? "Search-backed suggestions: failed to start"
+        : searchOn ? "Turn the search-backed suggestions off" + ("loading".equals(search) ? " (loading)" : "")
+        : "Turn the search-backed suggestions on"});
     rows.add(new String[] {panelKeyName, (panelShown ? "Hide" : "Show") + " the list of options"});
     rows.add(new String[] {deckKeyName, (deckShown ? "Hide" : "Show") + " the deck"});
     rows.add(new String[] {logKeyName, (logShown ? "Hide" : "Show") + " the log of the last rooms"});
@@ -688,8 +730,20 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         deckShown = !deckShown;
       }
       if (inRun && live() && Gdx.input.isKeyJustPressed(hintsKey)) {
-        hintsShown = !hintsShown;
-        say(hintsShown ? "Suggestions shown" : "Suggestions hidden");
+        hintsShown = !hintsShown;  // (no notice: the marks going or coming say it; the user, 2026-12-05)
+      }
+      if (inRun && live() && Gdx.input.isKeyJustPressed(searchKey)) {
+        Payload q = latest;
+        String search = q == null ? null : q.search;
+        if (search == null) {
+          say("Search-backed suggestions are not set up");
+        } else if ("failed".equals(search)) {
+          searchOn = false;
+          say("Search-backed suggestions failed to start");
+        } else {
+          searchOn = !searchOn;
+          say(searchOn ? "Search-backed suggestions on" : "Search-backed suggestions off");
+        }
       }
       if (inRun && live() && Gdx.input.isKeyJustPressed(panelKey)) {
         panelShown = !panelShown;
@@ -698,18 +752,26 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         keysShown = !keysShown;
       }
       Payload p = latest;
-      if (!inRun || p == null || !live() || p.marks.isEmpty() || p.auto || autoplay || !hintsShown) {
+      if (!inRun || p == null || !live() || p.marks.isEmpty() || p.auto || autoplay) {
         visible = false;
         return;
       }
       long print = fingerprint();
       if (p.seq != shownSeq) {
         shownSeq = p.seq;
-        reference = print;
-        referenceSet = true;
+        referenceSet = false;
         visible = false;
       }
-      if (!referenceSet || print != reference || !stands(p)) {
+      // The reference is the state the payload is of: taken the first frame the game shows the payload's screen,
+      // hints hidden or not. (Taken when the hints were next shown, a payload that came while they were hidden was
+      // tied to whatever was up at the key: the deck opened over a campfire, and no mark once it was closed. The
+      // user's run of 2026-12-05.)
+      boolean stands = stands(p);
+      if (!referenceSet && stands) {
+        reference = print;
+        referenceSet = true;
+      }
+      if (!hintsShown || !referenceSet || print != reference || !stands) {
         visible = false;
         return;
       }
@@ -875,6 +937,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     s.rank = rank;
     s.p = m.p;
     s.win = m.win;
+    s.note = m.note;
     spots.add(s);
     Spot had = cardSpots.get(c);
     if (had == null || rank < had.rank) {
@@ -893,6 +956,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     s.target = target;
     s.p = m.p;
     s.win = m.win;
+    s.note = m.note;
     spots.add(s);
     return s;
   }
@@ -1286,7 +1350,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
           continue;
         }
         boolean prob = sp.p >= 0.0F && !(sp.rank == 0 && !p.topLabel);
-        if (!p.labels || (!prob && sp.win == null)) {
+        if (!p.labels || (!prob && sp.win == null && sp.note == null)) {
           continue;
         }
         BitmapFont font = sp.rank == 0 ? header : text;
@@ -1295,8 +1359,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         Spot at = sp.target ? sp : sp.at;
         // A box at the top of the screen (the potions' slots): the labels go below it, where they are whole.
         boolean below = sp.card == null && !sp.target && sp.cy + sp.h / 2.0F + 20.0F * s + 1.5F * row > Settings.HEIGHT;
-        for (int k = 0; k < 2; k++) {
-          String label = k == 0 ? (prob ? (sp.target ? percent(sp.p) : split(sp)) : null) : sp.win;
+        for (int k = 0; k < 3; k++) {
+          String label = k == 0 ? (prob ? (sp.target ? percent(sp.p) : split(sp)) : null) : k == 1 ? sp.win : sp.note;
           if (label == null) {
             continue;
           }
@@ -1315,7 +1379,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
             lx = sp.cx;
             ly = below ? sp.cy - sp.h / 2.0F - 28.0F * s - n * row : sp.cy + sp.h / 2.0F + 20.0F * s + n * row;
           }
-          label(sb, font, label, lx, ly, k == 0 ? col : p.win, alpha);
+          label(sb, font, label, lx, ly, k == 1 ? p.win : col, alpha);
         }
       }
     } catch (Throwable e) {

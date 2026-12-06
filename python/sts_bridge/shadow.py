@@ -140,7 +140,7 @@ def env_config(ascension: int, base: dict | None = None, stop: str = "act_end", 
 _MATCH_KIND: tuple[int, int] | None = None
 
 
-def rule_pick(obs: dict, mask, match: bool = True, chest: bool = False) -> int | None:
+def rule_pick(obs: dict, mask, match: bool = True, chest: bool = False, claims: bool = False) -> int | None:
     """The action of a rule the release's env applies by itself, at a decision an env shows for a human's sake (None at
     any other decision; ``obs``' ``scalars.decision_kind``):
 
@@ -149,7 +149,10 @@ def rule_pick(obs: dict, mask, match: bool = True, chest: bool = False) -> int |
       engine's ``opt i``, enabled while card ``i`` is face down);
     - ``chest``: the closed chest's opening (``opt 0``) at a CHEST decision whose Proceed the env masks (``sts.chest_auto``
       false: exactly the chests the env's rule opens; a chest under Cursed Key, both actions in the mask, is the
-      network's as ever).
+      network's as ever);
+    - ``claims``: the claim of a reward screen's gold or potion at a COMBAT_REWARD decision whose mask holds that claim
+      alone (``sts.claims_auto`` false: exactly the items the env's rule claims, in its order; any policy takes the one
+      action there, so only the advisor's display needs to know it for a rule's).
 
     So a pick made here is the input the env's own rule applies."""
     global _MATCH_KIND
@@ -158,8 +161,9 @@ def rule_pick(obs: dict, mask, match: bool = True, chest: bool = False) -> int |
 
         sch = VecEnv(1, num_threads=1).schema()
         kinds = list(sch.enums["decision_kind"])
-        _MATCH_KIND = (sch.col("scalars", "decision_kind"), kinds.index("MATCH_GAME"), kinds.index("CHEST"))
-    col, match_code, chest_code = _MATCH_KIND
+        _MATCH_KIND = (sch.col("scalars", "decision_kind"), kinds.index("MATCH_GAME"), kinds.index("CHEST"),
+                       kinds.index("COMBAT_REWARD"))
+    col, match_code, chest_code, reward_code = _MATCH_KIND
     kind = int(np.asarray(obs["scalars"]).reshape(-1)[col])
     from sts_env.layout import CHOOSE_OPTION_BASE, CONFIRM, OPTION_ROWS
 
@@ -169,6 +173,10 @@ def rule_pick(obs: dict, mask, match: bool = True, chest: bool = False) -> int |
         return int(CHOOSE_OPTION_BASE + rows[0]) if rows.size else None
     if chest and kind == chest_code and not m[CONFIRM] and m[CHOOSE_OPTION_BASE]:
         return int(CHOOSE_OPTION_BASE)
+    if claims and kind == reward_code and not m[CONFIRM]:
+        legal = np.nonzero(m)[0]
+        if legal.size == 1 and CHOOSE_OPTION_BASE <= legal[0] < CHOOSE_OPTION_BASE + OPTION_ROWS:
+            return int(legal[0])
     return None
 
 
@@ -209,10 +217,18 @@ class Shadow:
     The same run leaves a closed chest to the human (``sts.chest_auto`` false, where the engine has the key: this
     fork's, built from crates/; the release's wheel does not, and the env then opens every chest as before):
     ``chest_rule`` is then True, the chest's opening is a step of the agent's (`rule_pick`: the input the env applied
-    by itself), and a human's Proceed past the closed chest is an action the engine allows (`step`'s ``unmasked``)."""
+    by itself), and a human's Proceed past the closed chest is an action the engine allows (`step`'s ``unmasked``).
+
+    ``claims`` (the same run, where the reward screen's gold and potions are the human's to click:
+    ``job["manual_claims"]``): the env claims nothing by itself (``sts.claims_auto`` false, where the engine has the
+    key), ``claim_rule`` is then True, and each claim is a decision with the claim its one action, so the human may
+    take the screen's items in any order (the relic before the potion below it: `step`'s ``unmasked``) and the agent
+    follows click by click. (Before, the env had claimed them already and the bridge clicked what was left itself as
+    soon as another item was taken: the user, 2026-12-05, "clicking a potion can also auto-pick the relic".)"""
 
     def __init__(self, seed: int, ascension: int, env_base: dict | None = None, stop: str = "act_end",
-                 final_act: bool = False, free_kill: bool | None = None, match_picks: bool = False):
+                 final_act: bool = False, free_kill: bool | None = None, match_picks: bool = False,
+                 claims: bool = False):
         self.seed_u64 = seed & _MASK64
         self.seed = self.seed_u64 - (1 << 64) if self.seed_u64 >> 63 else self.seed_u64
         self.ascension = ascension
@@ -223,18 +239,26 @@ class Shadow:
         if self.match_rule:
             self.cfg["sts"]["match_game_auto"] = False  # (the config's own false is the network's: its picks stand)
         content = self.cfg["sts"].get("content", "exact")
-        self.chest_rule = False
+        self.chest_rule = self.claim_rule = False
+        want = {}  # the fork's keys asked for, each with the attribute that says the env has it
         if match_picks and self.cfg["sts"].get("chest_auto", True):
-            self.cfg["sts"]["chest_auto"] = False
+            want["chest_auto"] = "chest_rule"
+        if claims and self.cfg["sts"].get("claims_auto", True):
+            want["claims_auto"] = "claim_rule"
+        while True:
+            for key in want:
+                self.cfg["sts"][key] = False
             try:
                 self.env = EnvEpisode(self.cfg, self.seed_u64)
-                self.chest_rule = True
+                break
             except ValueError as e:
-                if "chest_auto" not in str(e):
+                bad = next((key for key in want if key in str(e)), None)
+                if bad is None:
                     raise
-                del self.cfg["sts"]["chest_auto"]  # (an engine without the key: the release's wheel)
-        if not self.chest_rule:
-            self.env = EnvEpisode(self.cfg, self.seed_u64)
+                del self.cfg["sts"][bad]  # (an engine without the key: the release's wheel)
+                del want[bad]
+        for attr in want.values():
+            setattr(self, attr, True)
         self._obs = self.env.observation()
         self.actions: list[int] = []
         # The replica embarks as the env's class (``sts.character``, absent: the Ironclad), so a
@@ -292,9 +316,9 @@ class Shadow:
         """The agent's action at a Match and Keep pick under ``match_rule`` and at a closed chest under ``chest_rule``
         (`rule_pick`'s, the input the release's env applies by itself there); None anywhere else, and without the rules
         (the env makes no such decision, or the network makes it)."""
-        if not (self.match_rule or self.chest_rule) or self.done:
+        if not (self.match_rule or self.chest_rule or self.claim_rule) or self.done:
             return None
-        return rule_pick(self._obs, self.mask(), self.match_rule, self.chest_rule)
+        return rule_pick(self._obs, self.mask(), self.match_rule, self.chest_rule, self.claim_rule)
 
     def step(self, action: int, unmasked: bool = False, input: str | None = None) -> None:
         """Takes one agent action in the env; its engine inputs are then ``take_inputs()``. For the advisor (a

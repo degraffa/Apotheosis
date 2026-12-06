@@ -297,6 +297,11 @@ def compare(
     if game_rng is not None:
         for name, ours in eng["rng"].items():
             # CommunicationMod's Gson drops null values: an absent stream is a null one.
+            if name == "neowRng" and ours is None:
+                # Neow's stream is made when the blessing is rolled (the game's NeowEvent.blessing, a static field):
+                # before that a fresh game has none, and a game that has played a run already still holds that run's
+                # (the second run of a launch that stays open, `agent.next_run`), which the blessing replaces.
+                continue
             if ours != game_rng.get(name):
                 d.append(f"rng {name}: engine {ours!r} != game {game_rng[name]!r}")
 

@@ -79,7 +79,7 @@ public class RngStatePatch {
    * hand selection returns to its place in the hand ({@link HandOrderPatch}: the one part that changes the game;
    * {@code hand_order} in {@code selfsts} says it is on, and the agent then follows a changed pick; a local
    * addition, 2026-12-05); 21 the list of keys ({@link Advisor#keys}: K or F1 shows it; the panels' titles name no
-   * key any more; the suggestions' key and the autoplay key say what they did in a notice that fades), and {@code
+   * key any more; the autoplay key says what it did in a notice that fades), and {@code
    * hints} and {@code keys} in {@code selfsts} (whether the suggestions are shown, the list's rows as last drawn: a
    * run's log then tells hints hidden by their key from hints the agent had none of; a local addition, 2026-12-05);
    * 22 {@code played} keeps the last forty cards used, with {@code turns}, the turn each was used in, and {@code
@@ -87,9 +87,15 @@ public class RngStatePatch {
    * them, END TURN among them: the agent follows them from this list), and {@code
    * frames} in {@code selfsts} ({@link Advisor#frames}: the frames drawn, how many were late, and how long
    * CommunicationMod took to build a message, {@link DumpTimePatch}; a local addition, 2026-12-05); and a card marked
-   * at several targets is labelled with each target's own probability, not their sum ({@link Advisor}).
+   * at several targets is labelled with each target's own probability, not their sum ({@link Advisor});
+   * 23 {@code search} in {@code selfsts} (whether the search-backed suggestions are asked for: the advisor's key
+   * {@code T}), the payload's {@code search} and a mark's {@code note} ({@link Advisor}; a local addition,
+   * 2026-12-05); 24 the advised run as a panel of the main menu's Play screen while the agent waits there, its
+   * clicks counted in {@code selfsts_menu} of the main menu's message ({@link AdvisedRun}); the hints' key says
+   * nothing any more, and a payload that came while the hints were hidden is shown when they are shown again
+   * ({@link Advisor}; local additions, 2026-12-05).
    */
-  public static final int VERSION = 22;
+  public static final int VERSION = 24;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     LinkedHashMap<String, Object> rng = new LinkedHashMap<>();
@@ -136,6 +142,7 @@ public class RngStatePatch {
     mod.put("souls", SoulsReport.pending());
     mod.put("autoplay", Advisor.autoplay);
     mod.put("hints", Advisor.hintsShown);  // (version 21: whether a run's log shows hints hidden by their key)
+    mod.put("search", Advisor.searchOn);  // (version 23: the search-backed suggestions are asked for)
     mod.put("keys", HudOverlay.keysDrawn);  // (version 21: the rows of the list of keys as last drawn, 0 when not shown)
     mod.put("idle", Advisor.idle());
     mod.put("played", Advisor.played());
