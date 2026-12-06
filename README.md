@@ -197,9 +197,21 @@ followed. Close the game to end the session.
 Two more options of this fork's `--advise`: `--match-refresh` draws at the display's refresh rate instead of 60 frames
 a second (smooth on a 120 or 144 Hz display), and the key `T` in the game turns **search-backed suggestions** on and
 off: the pick the full search would make ("Playing with the search" below; it needs that section's `.venv-torch` and
-checkpoints, `--search-hints off` never starts it). The network's own pick is shown at once, `...` above it while the
-search runs and `search` once it has answered, typically within half a second, some decisions several seconds; when
-the search prefers another option the mark moves there.
+checkpoints, `--search-hints off` never starts it). The network's own pick is shown at once, with a small diamond
+left of its percentage: hollow while the search runs, full once it has answered (typically within half a second, some
+decisions several seconds). When the search prefers another option the mark moves there and its label turns amber
+(`search_color` in the style file, `runs/bridge/advisor_style.json`). The percentage stays the network's own: the
+search weighs each option by the win rate its look-ahead finds, and has no probability of its own to show. The search
+also answers at each later pick of a selection of several cards (Gambling Chip's discards, a card to exhaust picked
+and not yet confirmed).
+
+A reward screen's cards are not judged before they are seen: the network is shown them with the reward screen (the
+game has rolled them by then), so its choice there may be Proceed over a row never opened. With `--advise` a row of
+cards not opened yet is marked itself, with no number, and the card to take (or Skip) is marked once the cards are on
+the screen (`"look_first": false` in the style file: the network's choice at once). Where the network would have
+walked past the row, Skip stays the first mark on its cards: asked again with the cards open it changes its mind now
+and then (3 of 23 such rows in six simulated runs), and the advice would then say one thing before the click and
+another after.
 
 ## Playing with the search (97%)
 

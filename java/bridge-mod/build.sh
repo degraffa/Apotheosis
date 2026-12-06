@@ -45,6 +45,9 @@
 # - RewardCancel (version 25, a local addition): CommunicationMod's cancel command on a reward screen that shows the
 #   game's cancel button and no Proceed (a relic's: Orrery, Cauldron, Tiny House). Without it the network could not
 #   leave such a screen ("the game refused 'return'").
+# - Advisor's version 26 (a local addition): a mark's `pip` in place of its `note`: the search's state as a small
+#   diamond inside the mark's own label (hollow while the search runs, full once the move is the search's, the label
+#   in another colour where the search's move is not the network's). No third label row any more.
 #   (The mod is built without parameter names: a patch takes `__instance`, the method's own arguments and `__result`
 #   alone, and reads a private field by reflection. ModTheSpire refuses a `___field` parameter here.)
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar

@@ -26,7 +26,8 @@ a JSON object overriding `STYLE`'s keys, read again whenever it changes, so the 
 ``max_marks`` (which alternatives are marked), ``lines`` (the panel's text lines), the log panel's ``log``,
 ``log_title``, ``log_lines``, ``log_width``, ``log_y`` and ``log_on_screens``, and the deck panel's ``deck``,
 ``deck_scale``, ``deck_min_scale``, ``deck_sort``, ``deck_upgraded``, ``deck_rare``, ``deck_uncommon``, ``deck_title``,
-``deck_rows`` and ``deck_intents`` (`STYLE`'s comments).
+``deck_rows`` and ``deck_intents``, ``look_first`` (a reward's cards are opened before the network says what it makes
+of them) and ``search_color`` (`STYLE`'s comments).
 
 **The log panel** (`sts_bridge.recent`; the user, 2026-11-19): the run's last rooms, as the summary printed after a
 run tells them, ride in the same payload (``log``) and the mod draws them at the top left (its `LogPanel`, version
@@ -70,10 +71,15 @@ from .shadow import rules_of
 # The bridge mod's version with the advisor (``selfsts.autoplay``, the hotkey, the marks).
 ADVISOR_MOD_VERSION = 13
 POLL_FRAMES = 6  # the pause loop's ``wait`` (0.1 s at 60 fps): how soon a click or the key is seen
-# The search-backed suggestion (`sts_bridge.searchhint`; the bridge mod's version 23: its key, a mark's ``note``): the
-# note on the network's choice while the search runs, and on the search's once it is there.
+# The search-backed suggestion (`sts_bridge.searchhint`; the bridge mod's version 23: its key). What the mark of the
+# move on show says of the search is a mark's ``pip``, drawn inside the mark's own label by the mod's version 26
+# (versions 23 to 25 drew a text above the label instead, a mark's ``note``; the user, 2026-12-06: "the ... on top looks
+# awkward/tall", "the search word on top afterwards is even worse"): `PIP_WAIT` on the network's choice while the
+# search runs (a hollow pip), `PIP_DONE` once the search has answered with that very move (a full pip), `PIP_MOVED` on
+# the search's move where it is another than the network's (a full pip, the label in the search's own colour).
 SEARCH_MOD_VERSION = 23
-SEARCH_PENDING, SEARCH_DONE = "...", "search"
+PIP_MOD_VERSION = 26
+PIP_WAIT, PIP_DONE, PIP_MOVED = "wait", "done", "moved"
 LOST_POLLS = 30  # idle polls of a state no move explains before the agent says it has lost track (about 3 s)
 HAND_WAITS = 3  # polls a human's last input settles for before the pause loop takes the difference (`agent._play`)
 THOUGHT = 0.3  # seconds of the agent's own choice past which it asks whether the key was pressed meanwhile
@@ -102,15 +108,24 @@ STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pul
          # In this fork the number stands in the panel's list of options alone ("win_marks": false; the release
          # draws it on every mark too): the user, 2026-12-04, wants no second number on a mark, the win rate "in its
          # own window". "win_marks": true in the style file brings the marks' labels back, "win": false computes none.
-         "win": True, "win_marks": False, "win_color": "6fc3ff", "win_worlds": 8}
+         "win": True, "win_marks": False, "win_color": "6fc3ff", "win_worlds": 8,
+         # A reward screen's cards before the human has seen them (`Advisor._card_rows`; the user, 2026-12-06: "avoid
+         # making a determination on the cards until the player reveals them"): true, a row of cards not opened yet
+         # is marked itself, with no number, and what the network makes of its cards (take one, or leave them) is
+         # said once they are on the screen; false, the network's choice at once (it is shown the cards with the
+         # reward screen, before the game shows them: it may mark Proceed over a row never opened).
+         "look_first": True,
+         # The colour of the label of a move the search chose and the network did not (hex RRGGBB; a mark's ``pip``).
+         "search_color": "ffba42"}
 MOD_STYLE = ("color", "alt", "glow", "alt_glow", "pulse", "labels", "top_label")
 # What each style key takes (`Advisor._style` keeps the default for anything else: the file is edited by hand while
 # the game runs, and neither a typo nor a null may stop the display, let alone the run).
 _KINDS = {**{k: ("bool", "true or false") for k in ("labels", "top_label", "lines", "log", "log_on_screens", "deck", "win",
-                                                     "win_marks")},
+                                                     "win_marks", "look_first")},
           **{k: ("number", "a number") for k in ("glow", "alt_glow", "pulse", "min_p", "max_marks", "log_lines", "log_width",
                                                  "deck_scale", "deck_min_scale", "deck_rows", "win_worlds")},
-          **{k: ("hex", "six hex digits (RRGGBB)") for k in ("color", "alt", "deck_rare", "deck_uncommon", "win_color")},
+          **{k: ("hex", "six hex digits (RRGGBB)") for k in ("color", "alt", "deck_rare", "deck_uncommon", "win_color",
+                                                             "search_color")},
           "log_title": ("text", "text or null"), "log_y": ("fraction", "a number or null"),
           "deck_title": ("text", "text or null"),
           "deck_sort": ("choice", '"rarity", "name" or "type"', ("rarity", "name", "type")),
@@ -418,12 +433,17 @@ def forced_run(sh, explains, limit: int = 8) -> list[tuple[int, str, bool, bool]
     differs is the map behind the last; a local addition, 2026-12-04: `two_steps` explains two clicks at most, and a
     human who reached the Heart's door lost the advisor there): the moves (`moves`' tuples, three or more: one or two
     are `advise`'s and `two_steps`'s) after which a copy of the replica is the game's state (``explains(episode)``),
-    or None. Each decision on the way must have exactly one move of the network's own and no auto-step behind it."""
+    or None. Each decision on the way must have exactly one move of the network's own and no auto-step behind it.
+
+    A potion that can be drunk there is no second move (the user's run of 2026-12-06: an Entropic Brew in the belt at
+    the Heart's pages, which the game lets one drink at an event; the pages then had two moves each, nothing was
+    tried, and the agent lost track at Act 4's map): a potion drunk or thrown away shows in the state, so the first
+    message behind it is explained as a step of its own (`advise`), from whichever page the replica stands on."""
     try:
         env, rep, run = sh.env.copy(), sh.replica.copy(), []
         for _ in range(limit):
             own = [m for m in _moves(env, env.observation()["mask"][0], rep.legal, lambda r=rep: json.loads(r.state_json()))
-                   if not m[2] and not m[3]]
+                   if not m[2] and not m[3] and not m[1].startswith(("potion ", "discard_potion "))]
             if len(own) != 1:
                 return None
             a, x, _, _ = own[0]
@@ -701,6 +721,12 @@ class Ahead:
     def __init__(self, sh, env, replica, made: list[tuple[int, str, bool, bool]]):
         self._sh, self.env, self.replica = sh, env, replica
         self.actions = list(sh.actions) + [m[0] for m in made]
+        # (The moves made as the shadow would record them, `Shadow.step`: what a worker replays them by,
+        # `estimate.snapshot`.)
+        self.unmasked = dict(getattr(sh, "unmasked", {}))
+        for k, m in enumerate(made):
+            if m[2] or m[3]:
+                self.unmasked[len(sh.actions) + k] = (bool(m[2]), m[1] if m[3] else None)
         self._obs = env.observation()
 
     def mask(self) -> np.ndarray:
@@ -711,6 +737,9 @@ class Ahead:
 
     def replica_state(self) -> dict:
         return json.loads(self.replica.state_json())
+
+    def env_rng(self) -> dict:
+        return self.env.rng()
 
     def __getattr__(self, name: str):
         return getattr(self._sh, name)
@@ -862,13 +891,14 @@ class Advisor:
     (`searchhint.available`'s: the torch interpreter and the search's job keys), or None: no search-backed suggestions.
 
     **The search-backed suggestion** (`search_wanted`: the bridge mod's key turns it on and off). At each decision the
-    human has, the network's choice is marked at once, as ever, with the note `SEARCH_PENDING`; the search's worker is
+    human has, the network's choice is marked at once, as ever, with the pip `PIP_WAIT`; the search's worker is
     asked for its action there, and when the answer comes for the decision still on show, the mark is the search's:
-    the same one with the note `SEARCH_DONE` where the search agrees, else the search's action first and the
+    the same one with the pip `PIP_DONE` where the search agrees, else the search's action first (`PIP_MOVED`) and the
     network's own behind it as an alternative. A decision the search does not root (a forced row, a kind the recipe
-    leaves to the network) keeps the network's mark without a note. The bridge's free-kill take stands over both (a
-    free kill is taken whatever the search says, as autoplay does), and nothing is asked where the shadow is only
-    looked ahead (`Ahead`: the worker mirrors the shadow itself). A click before the answer simply leaves it unread."""
+    leaves to the network) keeps the network's mark without a pip. The bridge's free-kill take stands over both (a
+    free kill is taken whatever the search says, as autoplay does). Where the shadow is looked ahead (`Ahead`: the
+    picks of a selection that can still be put back) the worker is asked for the state after the picks. A click
+    before the answer simply leaves it unread."""
 
     def __init__(self, port: int | None, net=None, take: bool = False, out: Path | None = None, log=None,
                  style_path: str | Path | None = None, win: dict | None = None, search: dict | None = None):
@@ -877,6 +907,9 @@ class Advisor:
         self.log = log or (lambda m: None)
         self.seq = _SEQ[0]  # (the next run of a launch that stays open goes on where the last stopped: `close`)
         self.last: dict | None = None  # the payload on show (the keepalive's)
+        # The card rewards of the floor the game is on (each by its cards, `_row_key`): those the human has seen
+        # (`_card_rows`), and those the network would walk past, with its probability of opening them (`_stance`).
+        self.cards_floor, self.cards_seen, self.cards_passed = None, set(), {}
         self.auto: bool | None = None
         self.style_path = Path(style_path) if style_path else None
         self.style_mtime: float | None = None
@@ -949,7 +982,8 @@ class Advisor:
     def _dress(self) -> None:
         """The payload on show in the current style, with the log panel's rows (the lock held)."""
         adv = self.last["adv"]
-        adv["style"] = {**{k: self.style[k] for k in MOD_STYLE}, "win": self.style["win_color"]}
+        adv["style"] = {**{k: self.style[k] for k in MOD_STYLE}, "win": self.style["win_color"],
+                        "search": self.style["search_color"]}
         if self.search is not None:  # (what the mod's key for the search-backed suggestions reads)
             adv["search"] = "failed" if self.search_failed else "off" if self.search_client is None else \
                 self.search_client.state
@@ -1020,7 +1054,9 @@ class Advisor:
         failure: the mode line alone). ``cands``: the network's legal actions with their engine inputs (`moves`' unmasked
         ones); ``command(x)``: the CommunicationMod command of engine input ``x`` (None when it has none); ``eng``: the
         replica's state or a function giving it (the shop's labels); ``win``: the win rate if an option is taken is
-        estimated too (not where ``sh`` is the shadow looked ahead, `Ahead`: the workers mirror the shadow itself)."""
+        estimated too (not where ``sh`` is the shadow looked ahead, `Ahead`: the win rates' workers mirror the shadow
+        itself; the search's worker is asked there as well, its snapshot being the picks made on top of the shadow's
+        actions: the user, 2026-12-06, "search is off when gambling chip selecting cards after the first one")."""
         self._style()
         self.auto = False
         gs = msg.get("game_state") or {}
@@ -1030,11 +1066,11 @@ class Advisor:
             self.log(f"advisor: no recommendation at decision {len(sh.actions)} ({type(e).__name__}: {e})")
             rec = None
         self.rec = rec
-        self._search_sh = sh if win else None
+        self._search_sh = sh
         # The search is asked for this decision (below): the network's choice says so while it runs.
-        ask = win and rec is not None and self._search_open(rec)
+        ask = rec is not None and self._search_open(rec)
         if ask and rec["marks"]:
-            rec["marks"][0]["note"] = SEARCH_PENDING
+            rec["marks"][0]["pip"] = PIP_WAIT
         hand = [c.get("uuid") for c in (gs.get("combat_state") or {}).get("hand") or []]
         body = {"auto": False, "screen": gs.get("screen_type") or "", "floor": gs.get("floor", -1),
                 **({"hand": hand} if gs.get("combat_state") else {}),
@@ -1072,12 +1108,12 @@ class Advisor:
                 self._search_client(sh)
             if rec is not None and own is not None and rec.get("decision") == len(own.actions) and self._search_open(rec):
                 with self.lock:
-                    self._note(rec, SEARCH_PENDING)
+                    self._pip(rec, PIP_WAIT)
                 self._search_start(own, rec)
         elif rec is not None:
             with self.lock:
                 if rec.pop("search_job", None) is not None:
-                    self._note(rec, None)
+                    self._pip(rec, None)
 
     def _search_open(self, rec: dict) -> bool:
         """Whether the search is asked at the decision of ``rec``: it is on, there are options to choose from, and the
@@ -1116,7 +1152,7 @@ class Advisor:
         with self.lock:
             rec = self.rec
             if rec is not None and rec.pop("search_job", None) is not None:
-                self._note(rec, None)
+                self._pip(rec, None)
 
     def _redress(self) -> None:
         """The payload on show sent again as it is (the same ``seq``), for what `_dress` says of the search."""
@@ -1126,15 +1162,15 @@ class Advisor:
                 if self.sender is not None:
                     self.sender.send(self.last)
 
-    def _note(self, rec: dict, note: str | None) -> None:
-        """The note on the first mark of ``rec`` set or taken off, and the payload sent again if ``rec`` is the one
+    def _pip(self, rec: dict, pip: str | None) -> None:
+        """The pip on the first mark of ``rec`` set or taken off, and the payload sent again if ``rec`` is the one
         on show (the same ``seq``: nothing fades in again). The lock is held."""
         if not rec.get("marks"):
             return
-        if note is None:
-            rec["marks"][0].pop("note", None)
+        if pip is None:
+            rec["marks"][0].pop("pip", None)
         else:
-            rec["marks"][0]["note"] = note
+            rec["marks"][0]["pip"] = pip
         if self.last is not None and self.last["adv"].get("seq") == rec.get("seq"):
             self.last["adv"]["marks"] = rec["marks"]
             if rec.get("lines"):
@@ -1183,12 +1219,12 @@ class Advisor:
                     if self.search_errors <= 5:
                         self.log(f"advisor: the search at decision {rec['decision']} failed: {res['error']}")
                     rec["search"] = {"error": res["error"]}
-                    self._note(rec, None)
+                    self._pip(rec, None)
                     return
                 a, sec = int(res["action"]), round(time.monotonic() - rec["search_t0"], 3)
                 rec["search"] = {"action": a, "policy": int(res["policy"]), "searched": bool(res["searched"]), "seconds": sec}
                 if not res["searched"]:
-                    self._note(rec, None)
+                    self._pip(rec, None)
                     return
                 st["searched"] += 1
                 st["seconds"].append(sec)
@@ -1197,10 +1233,10 @@ class Advisor:
                     if a != rec["top"]:
                         rec["search"]["same_card"] = True
                     rec["lines"] = self._lines(rec)
-                    self._note(rec, SEARCH_DONE)
+                    self._pip(rec, PIP_DONE)
                     return
                 if not self._retop(rec, a):
-                    self._note(rec, None)
+                    self._pip(rec, None)
                     return
                 st["changed"] += 1
                 # The mark moved: a payload of its own (the marks fade in at their new place).
@@ -1233,11 +1269,11 @@ class Advisor:
             if j is not None:
                 rec["mark_actions"].pop(j)
         for m in rec["marks"]:
-            m.pop("note", None)
+            m.pop("pip", None)
         rec["options"].insert(0, option)
         rec["shown"] = [(0, text)] + [(k + 1, t) for k, (_, t) in enumerate(rec["shown"])]
         if mark is not None:
-            mark["note"] = SEARCH_DONE
+            mark["pip"] = PIP_MOVED
             rec["marks"].insert(0, mark)
             rec["mark_actions"].insert(0, a)
         rec["top"], rec["policy_top"] = a, was
@@ -1362,9 +1398,29 @@ class Advisor:
             kill = kill_for(sh.env, obs, mask, top, self.net.logits)
             top = top if kill is None else int(kill)
         inputs = dict(cands)
+        rows = self._card_rows(kind, gs, inputs, eng)
+        self._stance(gs, rows, inputs.get(top), p, top)
+        if kind == "CARD_REWARD":
+            stayed = self._cards_shown(gs, eng)
+            skip = next((int(a) for a, x in inputs.items() if x == "skip"), None)
+            if stayed is not None and skip is not None:
+                # The cards of a row the network would have walked past (`_stance`): it takes none of them, and
+                # the numbers are its policy's from the reward screen on (it opens the row with probability
+                # ``stayed``, and only then weighs the cards against Skip).
+                p = stayed * p
+                p[skip] += 1.0 - stayed
+                top = net_top = skip
+        unseen = [a for a, _ in rows] if self.style["look_first"] else []
+        if unseen and (top in unseen or inputs.get(top) in (None, "confirm")):
+            # The network is done with the screen's other items and what is left is its verdict on cards the human
+            # has not seen (a row to open, or Proceed past it): the row is marked, the verdict waits for the cards.
+            look = self._look(sh, gs, kind, unseen[0], inputs[unseen[0]], top, command, eng)
+            if look is not None:
+                return look
         order = [top] + [int(a) for a in np.argsort(-p, kind="stable") if int(a) != top and int(a) in inputs
                          and p[a] >= float(self.style["min_p"])]
-        order = order[: max(1, int(self.style["max_marks"]))]
+        # (Beside a row of unseen cards the choice stands alone: the alternatives' numbers are the verdict too.)
+        order = order[: 1 if unseen else max(1, int(self.style["max_marks"]))]
         hand = (gs.get("combat_state") or {}).get("hand") or []
         marks, mark_actions, options, shown = [], [], [], []
 
@@ -1413,6 +1469,82 @@ class Advisor:
         rec["lines"] = self._lines(rec)
         return rec
 
+    @staticmethod
+    def _row_key(st: dict, ordinals) -> tuple:
+        """What tells one row of reward cards from another, on the reward screen and opened: which cards they are
+        (their ordinals into the state's card table and their uuids are the canonical state's, renumbered from one
+        state to the next; two rows of the very same cards are one row here, which costs the second its look)."""
+        return tuple((st["cards"][o]["id"], st["cards"][o]["times_upgraded"]) for o in ordinals)
+
+    def _cards_floor(self, gs: dict) -> None:
+        """The rows of cards kept (`cards_seen`, `cards_passed`) are the floor's the game is on."""
+        if self.cards_floor != gs.get("floor"):
+            self.cards_floor, self.cards_seen, self.cards_passed = gs.get("floor"), set(), {}
+
+    def _cards_shown(self, gs: dict, eng) -> float | None:
+        """The card reward on the screen is one the human has seen (`_card_rows`): its cards, by the floor. Returns
+        the probability the network had of opening it where it would have walked past it (`_stance`), else None."""
+        try:
+            st = eng() if callable(eng) else eng
+            key = self._row_key(st, st["ui"]["card_reward"]["reward_group"])
+        except (KeyError, TypeError, IndexError):
+            return None
+        self._cards_floor(gs)
+        self.cards_seen.add(key)
+        return self.cards_passed.get(key)
+
+    def _card_rows(self, kind: str, gs: dict, inputs: dict, eng) -> list[tuple[int, tuple]]:
+        """The network's moves that open a row of cards of the reward screen the human has not seen yet (never
+        opened since the screen came up), in the screen's order, each with its row's key (`_row_key`); none off a
+        reward screen. The network is shown a reward's cards with the reward screen itself (the env's observation:
+        the game has rolled them by then and only draws them at a click), so its choice there is already its
+        verdict on them; the human sees them at the click. (A row opened and skipped is no move of the network's
+        any more, the env's reopen convention, as long as the env remembers the skip; the rows seen are kept here
+        as well.)"""
+        if kind != "COMBAT_REWARD" or gs.get("screen_type") != "COMBAT_REWARD":
+            return []
+        try:
+            st = eng() if callable(eng) else eng
+            rewards = st["ui"]["combat_reward"]["rewards"]
+            self._cards_floor(gs)
+            rows = []
+            for a, x in inputs.items():
+                tok = x.split()
+                if tok[0] != "opt" or len(tok) != 2 or not tok[1].isdigit() or int(tok[1]) >= len(rewards):
+                    continue
+                r = rewards[int(tok[1])]
+                key = self._row_key(st, r["cards"]) if r.get("type") == "CARD" and r.get("cards") else None
+                if key is not None and key not in self.cards_seen:
+                    rows.append((int(tok[1]), int(a), key))
+        except (KeyError, TypeError, IndexError):
+            return []
+        return [(a, key) for _, a, key in sorted(rows)]
+
+    def _stance(self, gs: dict, rows: list[tuple[int, tuple]], x_top: str | None, p, top: int) -> None:
+        """What the network makes of the reward screen's rows of cards not seen yet, kept for the card screen
+        (`cards_passed`): where its choice is Proceed past them, each row's probability of being opened instead
+        (against Proceed). Opened by the human all the same (the row is what the advisor marks: ``look_first``),
+        the card screen then says what the network's own play comes to, Skip, where the policy asked afresh inside
+        a screen it would not have entered may name a card (measured 2026-12-06 over six runs of the simulator:
+        in 3 of 23 such rows)."""
+        for a, key in rows:
+            if x_top == "confirm" and p[a] + p[top] > 0.0:
+                self.cards_passed[key] = float(p[a] / (p[a] + p[top]))
+            else:
+                self.cards_passed.pop(key, None)
+
+    def _look(self, sh, gs: dict, kind: str, a: int, x: str, net_top: int, command, eng) -> dict | None:
+        """The recommendation at a reward screen with a row of cards the human has not seen (`_card_rows`): the row,
+        with no number (action ``a``, engine input ``x``). No options: no probability and no win rate is shown, and
+        nothing is searched; ``network`` keeps the network's own choice there (``net_top``: the row, or Proceed past
+        it), which a human who takes it has followed as well (`played`). None when the row has no command."""
+        cmd = command(x)
+        if not cmd:
+            return None
+        lines = [[["", "dim"], [describe(x, kind, gs, eng), "adv"], ["  see the cards first", "dim"]]] if self.style["lines"] else []
+        return {"decision": len(sh.actions), "kind": kind, "floor": gs.get("floor"), "top": a, "network": int(net_top),
+                "options": [], "marks": [{"cmd": cmd}], "mark_actions": [a], "shown": [], "free_kill": False, "lines": lines}
+
     def _match_rule(self, sh, gs: dict, kind: str, cands, command, eng) -> dict | None:
         """A Match and Keep pick the env shows for the human (`shadow.Shadow.match_rule`): the network never learned one,
         so the rule's card is marked (the lowest face-down position, what autoplay flips: `shadow.Shadow.rule_pick`) and
@@ -1456,7 +1588,8 @@ class Advisor:
         """The human played env action ``action`` (engine input ``x``): recorded against the recommendation."""
         rec = self.rec
         self.followed[1] += 1
-        agreed = rec is not None and rec["top"] == action
+        # (At a row of cards not seen yet the mark is the row and the network's own choice may be Proceed: either.)
+        agreed = rec is not None and action in (rec["top"], rec.get("network", rec["top"]))
         self.followed[0] += bool(agreed)
         if self.records is not None:
             self.records.write(json.dumps({

@@ -6,6 +6,7 @@ import basemod.interfaces.PostUpdateSubscriber;
 import com.badlogic.gdx.Gdx;
 import com.badlogic.gdx.Input;
 import com.badlogic.gdx.graphics.Color;
+import com.badlogic.gdx.graphics.Texture;
 import com.badlogic.gdx.graphics.g2d.BitmapFont;
 import com.badlogic.gdx.graphics.g2d.SpriteBatch;
 import com.badlogic.gdx.graphics.g2d.TextureAtlas;
@@ -146,8 +147,12 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
    * every message), the agent then asks its search for the move at each decision the human has and marks that one
    * once it is there (python/sts_bridge/searchhint.py). The payload's {@code search} says what the agent has: absent,
    * no search is set up and the key only says so; {@code off}, {@code loading}, {@code ready}, {@code failed}. A mark's
-   * {@code note} is a short text drawn above its other labels ({@code search}: the move is the search's; {@code ...}:
-   * the search is still running). (A local addition to the released mod.)
+   * {@code pip} (version 26) says what the search has to do with it, as a small diamond inside the mark's own label,
+   * left of its number: {@code wait}, the search is still running (hollow, breathing with the mark); {@code done}, the
+   * search has answered and the move is its own too (full); {@code moved}, the move is the search's and not the
+   * network's (full, the label in the search's colour, the style's {@code search}). Versions 23 to 25 drew a text above
+   * the label instead ({@code note}: a row of its own, taller than the mark needs and over whatever stands above it).
+   * (A local addition to the released mod.)
    */
   public static final String SEARCH_KEY_PROPERTY = "selfsts.search.key";
   public static final String SEARCH_PROPERTY = "selfsts.search";
@@ -198,8 +203,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     String uuid;
     /** The win rate if the action is taken, as text (version 19), or null: not known (yet). */
     String win;
-    /** A short text above the other labels (version 23: the search's), or null. */
-    String note;
+    /** What the search has to do with the mark (version 26: {@code wait}, {@code done}, {@code moved}), or null. */
+    String pip;
   }
 
   /** The agent's payload ({@code adv}), immutable once parsed. */
@@ -223,6 +228,8 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     final Color alt = new Color(0.36F, 1.0F, 0.48F, 1.0F);
     /** The colour of the win rate if an option is taken (the marks' second label, the panel's {@code win} segments). */
     final Color win = new Color(0.435F, 0.765F, 1.0F, 1.0F);
+    /** The colour of the label of a move the search chose and the network did not (a mark's {@code pip} {@code moved}). */
+    final Color found = new Color(1.0F, 0.73F, 0.26F, 1.0F);
     float glow = 1.0F;
     float altGlow = 0.45F;
     float pulse = 1.6F;
@@ -238,7 +245,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     boolean target;
     float p;
     String win;
-    String note;
+    String pip;
     /** A target's spot: the card or the box it is the target of (the same mark's). */
     Spot source;
     /** A mark with a target: what it does at its card or box ({@code play}, {@code potion use}). Marks alike there,
@@ -464,9 +471,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
             String w = mo.get("win").getAsString();
             m.win = w.isEmpty() || w.length() > 12 ? null : w;
           }
-          if (mo.has("note") && mo.get("note").isJsonPrimitive()) {
-            String w = mo.get("note").getAsString();
-            m.note = w.isEmpty() || w.length() > 16 ? null : w;
+          if (mo.has("pip") && mo.get("pip").isJsonPrimitive()) {
+            String w = mo.get("pip").getAsString();
+            m.pip = "wait".equals(w) || "done".equals(w) || "moved".equals(w) ? w : null;
           }
           p.marks.add(m);
         }
@@ -488,6 +495,9 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         p.alt.set(s.has("alt") ? Color.valueOf(s.get("alt").getAsString()) : p.color);
         if (s.has("win")) {
           p.win.set(Color.valueOf(s.get("win").getAsString()));
+        }
+        if (s.has("search")) {
+          p.found.set(Color.valueOf(s.get("search").getAsString()));
         }
         if (s.has("glow")) {
           p.glow = clamp(s.get("glow").getAsFloat(), 0.0F, 3.0F);
@@ -937,7 +947,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     s.rank = rank;
     s.p = m.p;
     s.win = m.win;
-    s.note = m.note;
+    s.pip = m.pip;
     spots.add(s);
     Spot had = cardSpots.get(c);
     if (had == null || rank < had.rank) {
@@ -956,7 +966,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     s.target = target;
     s.p = m.p;
     s.win = m.win;
-    s.note = m.note;
+    s.pip = m.pip;
     spots.add(s);
     return s;
   }
@@ -1350,17 +1360,23 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
           continue;
         }
         boolean prob = sp.p >= 0.0F && !(sp.rank == 0 && !p.topLabel);
-        if (!p.labels || (!prob && sp.win == null && sp.note == null)) {
+        // The search's pip stands in the first label, left of the number; a mark with no number has a label for the
+        // pip alone (what the search says of the move is never left out).
+        int pip = sp.pip == null ? 0 : "wait".equals(sp.pip) ? 1 : 2;
+        String first = p.labels && prob ? (sp.target ? percent(sp.p) : split(sp)) : pip != 0 ? "" : null;
+        String second = p.labels ? sp.win : null;
+        if (first == null && second == null) {
           continue;
         }
+        Color top = "moved".equals(sp.pip) ? p.found : col;
         BitmapFont font = sp.rank == 0 ? header : text;
         float row = font.getCapHeight() + 14.0F * s;
         float alpha = sp.rank == 0 ? a : 0.8F * a;
         Spot at = sp.target ? sp : sp.at;
         // A box at the top of the screen (the potions' slots): the labels go below it, where they are whole.
         boolean below = sp.card == null && !sp.target && sp.cy + sp.h / 2.0F + 20.0F * s + 1.5F * row > Settings.HEIGHT;
-        for (int k = 0; k < 3; k++) {
-          String label = k == 0 ? (prob ? (sp.target ? percent(sp.p) : split(sp)) : null) : k == 1 ? sp.win : sp.note;
+        for (int k = 0; k < 2; k++) {
+          String label = k == 0 ? first : second;
           if (label == null) {
             continue;
           }
@@ -1379,7 +1395,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
             lx = sp.cx;
             ly = below ? sp.cy - sp.h / 2.0F - 28.0F * s - n * row : sp.cy + sp.h / 2.0F + 20.0F * s + n * row;
           }
-          label(sb, font, label, lx, ly, k == 1 ? p.win : col, alpha);
+          label(sb, font, label, lx, ly, k == 1 ? p.win : top, alpha, k == 0 ? pip : 0, 0.75F + 0.25F * breathe);
         }
       }
     } catch (Throwable e) {
@@ -1388,15 +1404,51 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     }
   }
 
-  private static void label(SpriteBatch sb, BitmapFont font, String msg, float x, float y, Color col, float alpha) {
+  /**
+   * A label centred at {@code x}, {@code y}: {@code msg} in {@code col} on a dark box, with the search's pip left of
+   * it ({@code pip} 1: a hollow diamond, drawn at {@code wait} of the label's alpha; 2: a full one; 0: none). An empty
+   * {@code msg} is a box for the pip alone.
+   */
+  private static void label(SpriteBatch sb, BitmapFont font, String msg, float x, float y, Color col, float alpha, int pip,
+      float wait) {
     float s = Settings.scale;
-    float w = FontHelper.getWidth(font, msg, 1.0F) + 16.0F * s;
-    float h = font.getCapHeight() + 14.0F * s;
+    float cap = font.getCapHeight();
+    float tw = msg.isEmpty() ? 0.0F : FontHelper.getWidth(font, msg, 1.0F);
+    float r = pip == 0 ? 0.0F : 0.42F * cap;  // (the diamond's corners: a little under the digits beside it)
+    float lead = pip == 0 ? 0.0F : 2.0F * r + (msg.isEmpty() ? 0.0F : 6.0F * s);
+    float w = tw + lead + 16.0F * s;
+    float h = cap + 14.0F * s;
     sb.setColor(0.0F, 0.0F, 0.0F, 0.55F * alpha);
     sb.draw(ImageMaster.WHITE_SQUARE_IMG, x - w / 2.0F, y - h / 2.0F, w, h);
     scratch.set(col);
     scratch.a = alpha;
-    FontHelper.renderFontCentered(sb, font, msg, x, y, scratch);
+    if (!msg.isEmpty()) {
+      FontHelper.renderFontCentered(sb, font, msg, x + lead / 2.0F, y, scratch);
+    }
+    if (pip == 0) {
+      return;
+    }
+    float px = x - w / 2.0F + 8.0F * s + r;
+    if (pip == 2) {
+      sb.setColor(col.r, col.g, col.b, alpha);
+      bar(sb, px, y, r * 1.4142F, r * 1.4142F, 45.0F);
+    } else {
+      float t = Math.max(1.5F, 2.0F * s);
+      float in = r - t * 0.7071F;  // (the outline inside the full diamond's corners)
+      float len = in * 1.4142F + t;
+      sb.setColor(col.r, col.g, col.b, clamp(alpha * wait, 0.0F, 1.0F));
+      bar(sb, px + in / 2.0F, y + in / 2.0F, len, t, -45.0F);
+      bar(sb, px - in / 2.0F, y - in / 2.0F, len, t, -45.0F);
+      bar(sb, px + in / 2.0F, y - in / 2.0F, len, t, 45.0F);
+      bar(sb, px - in / 2.0F, y + in / 2.0F, len, t, 45.0F);
+    }
+  }
+
+  /** A filled rectangle {@code len} by {@code thick} centred at {@code cx}, {@code cy}, turned by {@code angle} degrees. */
+  private static void bar(SpriteBatch sb, float cx, float cy, float len, float thick, float angle) {
+    Texture img = ImageMaster.WHITE_SQUARE_IMG;
+    sb.draw(img, cx - len / 2.0F, cy - thick / 2.0F, len / 2.0F, thick / 2.0F, len, thick, 1.0F, 1.0F, angle, 0, 0,
+        img.getWidth(), img.getHeight(), false, false);
   }
 
   /** The game's targeting reticle (J:core/AbstractCreature.java:881-887, 1131-1170) around a box, in {@code col}. */

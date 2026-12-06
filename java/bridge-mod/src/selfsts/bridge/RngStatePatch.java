@@ -95,9 +95,10 @@ public class RngStatePatch {
    * nothing any more, and a payload that came while the hints were hidden is shown when they are shown again
    * ({@link Advisor}; local additions, 2026-12-05); 25 CommunicationMod's cancel command on a reward screen that
    * shows the game's cancel button (Orrery's, Cauldron's, Tiny House's: {@link RewardCancel}; a local addition,
-   * 2026-12-05).
+   * 2026-12-05); 26 a mark's {@code pip} in place of its {@code note}: what the search has to do with the move, as a
+   * diamond inside the mark's own label ({@link Advisor}; a local addition, 2026-12-06).
    */
-  public static final int VERSION = 25;
+  public static final int VERSION = 26;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     LinkedHashMap<String, Object> rng = new LinkedHashMap<>();
