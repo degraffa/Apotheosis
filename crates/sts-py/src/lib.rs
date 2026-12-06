@@ -386,6 +386,7 @@ const STS_KEYS: &[&str] = &[
     "afterstate_nodes",
     "match_game_auto",
     "chest_auto",
+    "claims_auto",
     "discard_only_for_waiting_potion",
     "run_ends_at_kill",
     "secret_portal_decline",
@@ -655,6 +656,13 @@ fn parse_config(cfg: Option<&Bound<'_, PyDict>>) -> PyResult<(EnvConfig, GameCon
             // change). `StsConfig::chest_auto`.
             if let Some(v) = get(&t, "chest_auto")? {
                 sts.chest_auto = v;
+            }
+            // A reward screen's gold and potions claimed by the env (on by default; `false` a
+            // local addition of 2026-12-05 for the bridge's advisor: each claim is the agent's
+            // decision with the claim its one unmasked action, so a human's clicks in another
+            // order can be followed; no schema change). `StsConfig::claims_auto`.
+            if let Some(v) = get(&t, "claims_auto")? {
+                sts.claims_auto = v;
             }
             // Discards only for a waiting potion (the user's rule of 2026-10-29; on by default
             // since 2026-11-02, `false` the discards of before; no schema change): DISCARD_POTION

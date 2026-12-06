@@ -445,6 +445,18 @@ pub struct StsConfig {
     /// non-boss chest under Cursed Key; the boss chest closed again by a boss relic `skip`) nothing
     /// changes. No schema change.
     pub chest_auto: bool,
+    /// A reward screen's gold and potions claimed by the env itself ([`EnvGame::forced_action`]'s
+    /// rule at COMBAT_REWARD; **default `true`**, the env of before the flag). `false` (a local
+    /// addition, 2026-12-05, for the bridge's advisor: a human takes a reward screen's items in
+    /// any order, the relic before the potion below it, and an env that has claimed the gold and
+    /// the potion already can only follow once the game has too, so the bridge clicked them
+    /// itself): the env claims nothing. Where the rule would have claimed an item the decision is
+    /// the agent's with that claim its one action: everything else is masked
+    /// ([`StsGame::masked_claims`]; the engine still allows it, so the bridge can take a human's
+    /// other click), and the single-legal rule leaves the decision alone, whatever
+    /// [`StsConfig::afterstate_nodes`] says. Any policy therefore claims what the rule claimed, in
+    /// its order, one agent step an item later. No schema change.
+    pub claims_auto: bool,
     /// Discards only for a waiting potion (a mask convention like the reopens, DESIGN §6; the
     /// user's rule of 2026-10-29, notes/research.ideas.md "DISCARD_POTION legal only where a
     /// discard can pay"; module docs of that name; **default `true`** since 2026-11-02, the day
@@ -586,6 +598,7 @@ impl Default for StsConfig {
             afterstate_nodes: true,
             match_game_auto: true,
             chest_auto: true,
+            claims_auto: true,
             discard_only_for_waiting_potion: true,
             run_ends_at_kill: true,
             secret_portal_decline: true,
@@ -627,6 +640,7 @@ impl fmt::Debug for StsConfig {
             afterstate_nodes,
             match_game_auto,
             chest_auto,
+            claims_auto,
             discard_only_for_waiting_potion,
             run_ends_at_kill,
             secret_portal_decline,
@@ -660,6 +674,7 @@ impl fmt::Debug for StsConfig {
             .field("afterstate_nodes", afterstate_nodes)
             .field("match_game_auto", match_game_auto)
             .field("chest_auto", chest_auto)
+            .field("claims_auto", claims_auto)
             .field(
                 "discard_only_for_waiting_potion",
                 discard_only_for_waiting_potion,
@@ -2157,6 +2172,9 @@ pub struct StsGame {
     /// Whether the chest's Proceed was left out of the current decision's mask
     /// ([`StsConfig::chest_auto`] off; [`StsGame::mask_chest`]).
     masked_chest: bool,
+    /// Whether the current decision's mask holds the reward screen's next claim alone
+    /// ([`StsConfig::claims_auto`] off; [`StsGame::mask_claims`]).
+    masked_claims: bool,
     /// Every engine input applied this episode, in order.
     inputs: Vec<Input>,
     /// The episode started at Neow (`Game::new_run`; [`act::neow_start`]): its export line is a
@@ -2656,6 +2674,7 @@ impl StsGame {
         self.masked_deck_potions = self.mask_deck_potions();
         self.masked_discards = self.mask_discards();
         self.masked_chest = self.mask_chest();
+        self.masked_claims = self.mask_claims();
         // playable_now[h]: some PLAY(h, ·) is legal in the mask.
         for h in 0..MAX_HAND {
             let base = PLAY_BASE as usize + h * TARGETS_PER_SOURCE;
@@ -2966,6 +2985,65 @@ impl StsGame {
         }
         self.refresh_legal();
         self.masked_chest
+    }
+
+    /// The item the env's rule claims at the current COMBAT_REWARD decision
+    /// ([`EnvGame::forced_action`] under [`StsConfig::claims_auto`]): the first gold item, else
+    /// with [`StsConfig::auto_claim_potions`] the first claimable potion; `None` where the rule
+    /// claims nothing and at any other decision. Reads the mask's option rows as
+    /// [`mask::mask_into`] and the conventions before this one left them.
+    fn claim_rule_item(&self) -> Option<usize> {
+        if self.phase != Phase::At(DecisionKind::CombatReward) {
+            return None;
+        }
+        let items = &self.g.ui.combat_reward.rewards;
+        let enabled = |i: usize| i < OPTION_ROWS && self.mask[CHOOSE_OPTION_BASE as usize + i] != 0;
+        let gold = items
+            .iter()
+            .position(|it| matches!(it.ty, RewardType::Gold | RewardType::StolenGold))
+            .filter(|&i| enabled(i));
+        let potion = || {
+            self.cfg
+                .auto_claim_potions
+                .then(|| {
+                    items
+                        .iter()
+                        .enumerate()
+                        .position(|(i, it)| it.ty == RewardType::Potion && enabled(i))
+                })
+                .flatten()
+        };
+        gold.or_else(potion)
+    }
+
+    /// With [`StsConfig::claims_auto`] off, where the rule would have claimed an item of the
+    /// reward screen ([`Self::claim_rule_item`]): every other action left out of the mask, so
+    /// the claim is the decision's one action. Runs on the mask after the other conventions.
+    /// Returns whether the rule applies there. On: the mask of before (the env claims itself).
+    fn mask_claims(&mut self) -> bool {
+        if self.cfg.claims_auto {
+            return false;
+        }
+        let Some(i) = self.claim_rule_item() else {
+            return false;
+        };
+        let keep = CHOOSE_OPTION_BASE as usize + i;
+        for (a, m) in self.mask.iter_mut().enumerate() {
+            if a != keep {
+                *m = 0;
+            }
+        }
+        true
+    }
+
+    /// Whether the current decision's mask holds a reward screen's claim alone
+    /// ([`StsConfig::claims_auto`] off, at an item the rule would claim).
+    pub fn masked_claims(&mut self) -> bool {
+        if !self.phase.live() {
+            return false;
+        }
+        self.refresh_legal();
+        self.masked_claims
     }
 
     /// The discards left out of the current decision's mask under
@@ -3421,6 +3499,7 @@ impl EnvGame for StsGame {
             masked_deck_potions: false,
             masked_discards: false,
             masked_chest: false,
+            masked_claims: false,
             inputs: Vec::with_capacity(512),
             neow_start: false,
             start_act: 0,
@@ -3751,6 +3830,13 @@ impl EnvGame for StsGame {
         {
             return false;
         }
+        // (A reward screen's claim left to the agent, [`StsConfig::claims_auto`] off: no auto-step.)
+        if !self.cfg.claims_auto
+            && self.phase == Phase::At(DecisionKind::CombatReward)
+            && self.masked_claims
+        {
+            return false;
+        }
         if !self.cfg.afterstate_nodes {
             return true;
         }
@@ -3818,7 +3904,7 @@ impl EnvGame for StsGame {
                 self.refresh_legal();
                 match_game_pick(&self.option_enabled).map(|i| Action::ChooseOption { row: i as u8 })
             }
-            Phase::At(DecisionKind::CombatReward) => {
+            Phase::At(DecisionKind::CombatReward) if self.cfg.claims_auto => {
                 self.refresh_legal();
                 let g = &self.g;
                 let items = &g.ui.combat_reward.rewards;
