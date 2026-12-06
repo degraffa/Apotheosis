@@ -685,9 +685,12 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
                           WIN_MOD_VERSION, WINIF_MOD_VERSION, Ahead, Selection, autoplay,
                           extra_diffs, forced_run, hinted, hinted_pair, idle, moves, pct, played_run, same_state, two_steps,
-                          used_since, with_autos)
+                          used_since, used_targets, used_turns, with_autos)
     from .recent import Recent
     from .compare import card_costs, compare
+    # The pause loop's polls are a tenth of a second whatever the game's frame cap (`launch --match-refresh`: 120
+    # frames a second on such a display): `LOST_POLLS` and the other counts of polls are then the same seconds.
+    POLL_FRAMES = max(2, round(POLL_FRAMES * job.get("fps", 60) / 60))
     from .translate import Translator, Unsupported
 
     msg = start_run(job, link, sh.character)
@@ -1011,7 +1014,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                  "the run is reported when it ends")
         adv.lost(why)
         while True:
-            link.send("wait 30")
+            link.send(f"wait {5 * POLL_FRAMES}")
             nxt = link.recv()
             if nxt is None:
                 return rep
@@ -1317,7 +1320,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         where the choice was not the network's; two when two clicks came as one report, the first's message then
         None), or a report (the game left the run). ``auto_made`` is set when the game's state also holds the env's own
         steps behind the last of them (`with_autos`: every move's message is then None, the state being the steps')."""
-        nonlocal msg, auto_made
+        nonlocal msg, auto_made, through
+        through = False
         if autoplay(msg):
             adv.mode(True)
             return None
@@ -1409,7 +1413,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 adv.recommend(ahead, m, kind, [(a, x) for a, x, masked, override in moves(ahead, state)
                                                if not masked and not override], click, state, win=False)
         while True:
-            link.send(f"wait {POLL_FRAMES if lost is None else 30}")
+            link.send(f"wait {POLL_FRAMES if lost is None else 5 * POLL_FRAMES}")
             nxt = link.recv()
             if nxt is None:
                 return report("the game closed stdin")
@@ -1530,8 +1534,10 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     # given, their targets alone are open, so the search is short and follows the cards the game used
                     # in their order (the searches below take the first moves that leave the game's state).
                     used = used_since(before, nxt["game_state"]) if before is not None else None
-                    cards = played_run(sh, lambda ep: not unexplained(ep, nxt), used, before, eng, open_moves) \
-                        if used and len(used) > 1 else None
+                    turns = used_turns(before, nxt["game_state"]) if used else None
+                    aims = used_targets(before, nxt["game_state"]) if used else None
+                    cards = played_run(sh, lambda ep: not unexplained(ep, nxt), used, before, eng, open_moves,
+                                       turns=turns, targets=aims) if used and len(used) > 1 else None
                     pair = None if cards else \
                         two_steps(sh, lambda ep, x1, x2: hinted_pair(x1, x2, nxt, before) and not unexplained(ep, nxt),
                                   open_moves) or two_steps(sh, lambda ep, x1, x2: not unexplained(ep, nxt), open_moves)
@@ -1547,8 +1553,8 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                             auto_made = (chain[1], nxt)
                         else:
                             # (One card with a potion before it and END TURN behind it.)
-                            cards = played_run(sh, lambda ep: not unexplained(ep, nxt), used, before, eng, open_moves) \
-                                if used and len(used) == 1 else None
+                            cards = played_run(sh, lambda ep: not unexplained(ep, nxt), used, before, eng, open_moves,
+                                               turns=turns, targets=aims) if used and len(used) == 1 else None
                             if not cards:
                                 # Clicks through decisions of one move each that the state shows only at their end
                                 # (the Spire Heart's pages).
@@ -1557,6 +1563,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                                     found = [(a, m, x, None, o) for a, x, m, o in run[:-1]]
                                     found.append((run[-1][0], run[-1][2], run[-1][1], nxt, run[-1][3]))
                     if cards:
+                        # (The env's own steps behind a move of the run that is not its last, the END TURN it makes
+                        # behind a turn's last playable card, were the human's too: `played_run`.)
+                        through = True
                         found = [(a, m, x, None, o) for a, x, m, o in cards[0]]
                         if cards[1]:
                             auto_made = (cards[1], nxt)
@@ -1633,6 +1642,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     # The env's own steps behind the human's last move that the human made too, in one report with it (`with_autos`):
     # how many are left, and the game's message after the last of them.
     auto_made = None
+    # Whether the env's own steps behind the human's moves still to take (``humans``) were made by the human as well
+    # (a run of cards over END TURN, one report: `advisor.played_run`).
+    through = False
     manual_end = bool(job.get("manual_end"))  # a forced END TURN under the human's hand is theirs to click (`hold_step`)
     manual_steps = bool(job.get("manual_steps"))  # and so is every other step the env takes by itself
     manual_claims = bool(job.get("manual_claims"))  # a reward screen's gold and potions too (`hold_claims`)
@@ -1666,7 +1678,11 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             kind = sh.replica.kind
             if x not in sh.replica.legal:
                 return fail(f"the env's input {x!r} is not legal on the replica", input=x)
-            if in_hand and not by_human and auto_made is not None and not humans:
+            if in_hand and not by_human and humans and through:
+                # The human made this step of the env's and went on (the END TURN behind a turn's last playable card,
+                # the next turn's cards behind it, in one report: `played_run`): nothing is sent, no message is its.
+                by_human, after_human, human_how, note = True, None, "auto", None
+            elif in_hand and not by_human and auto_made is not None and not humans:
                 # The human made this step of the env's with their own click, in one report (`with_autos`): nothing
                 # is sent, and the game's message is the last of these steps'.
                 left, made = auto_made

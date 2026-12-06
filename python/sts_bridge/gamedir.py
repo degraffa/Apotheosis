@@ -383,7 +383,7 @@ def window_size(game: Path, asked: tuple[int, int] | None, pinned: tuple[int, in
 def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool = True, fps: int | None = None,
             final_act: bool = False, mod_jar: Path | None = None,
             window: tuple[int, int] | None = None,
-            fullscreen: tuple[int, int] | None = None) -> tuple[tuple[int, int], str]:
+            fullscreen: tuple[int, int] | None = None, cap: int | None = None) -> tuple[tuple[int, int], str]:
     """Materializes ``game`` (creating it, or reusing one marked by ``MARKER``) for one launch with ``files``
     (`game_files`: the game's jar and Java stay where they are; the three mods' jars are copied in, `copy_mods`).
     ``fps`` overrides the profile's frame cap (and turns vsync off): at 10 fps the game's frame
@@ -394,8 +394,11 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
     size (`window_size`: asked for here, else the one this directory holds, else the pinned profile's 1280 x 720);
     the rest of the display config (the frame cap, windowed, vsync) is the profile's at every launch. ``fullscreen``
     (a local addition, 2026-12-04: ``launch --fullscreen``): the display's mode, which the game then fills (its own
-    full-screen setting; the window's size is set aside for the next windowed launch: `WINDOW_KEPT`). Returns the
-    window's size and where it came from."""
+    full-screen setting; the window's size is set aside for the next windowed launch: `WINDOW_KEPT`). ``cap`` (a
+    local addition, 2026-12-05: ``launch --match-refresh``): the frame cap alone, vsync as the profile has it (on):
+    the display's refresh rate where that is above the profile's 60, so that each frame is one refresh of the display
+    (60 frames a second on a 120 Hz display without VRR are shown unevenly: the cap's clock and the display's drift
+    past each other every few seconds). Returns the window's size and where it came from."""
     root = repo_root()
     profile_dir = root / "data/profile"
     jar = files.game_jar
@@ -446,6 +449,8 @@ def prepare(game: Path, files: GameFiles, agent_command: str, *, check_jar: bool
         (game / WINDOW_KEPT).unlink(missing_ok=True)
     if fps is not None:
         display[2], display[5] = str(fps), "false"
+    elif cap is not None:
+        display[2] = str(cap)
     (game / "info.displayconfig").write_text("".join(f"{line}\n" for line in display))
 
     cfg = game / "home" / mts_config() / "CommunicationMod"

@@ -215,6 +215,28 @@ def used_since(before: dict | None, gs: dict) -> list[str] | None:
     return [] if k <= 0 else last[-k:] if k <= len(last) else None
 
 
+def used_turns(before: dict | None, gs: dict) -> list[int] | None:
+    """The turn each card of `used_since` was used in (the bridge mod's ``selfsts.played.turns``, version 22), or
+    None when the mod does not say."""
+    was, now = ((before or {}).get("selfsts") or {}).get("played"), (gs.get("selfsts") or {}).get("played")
+    if not was or not now or now.get("turns") is None:
+        return None
+    k = int(now["n"]) - int(was["n"])
+    turns = [int(t) for t in now["turns"]]
+    return [] if k <= 0 else turns[-k:] if k <= len(turns) else None
+
+
+def used_targets(before: dict | None, gs: dict) -> list[int] | None:
+    """The monster each card of `used_since` was aimed at, its index or -1 for none (the bridge mod's
+    ``selfsts.played.targets``, version 22), or None when the mod does not say."""
+    was, now = ((before or {}).get("selfsts") or {}).get("played"), (gs.get("selfsts") or {}).get("played")
+    if not was or not now or now.get("targets") is None:
+        return None
+    k = int(now["n"]) - int(was["n"])
+    targets = [int(t) for t in now["targets"]]
+    return [] if k <= 0 else targets[-k:] if k <= len(targets) else None
+
+
 def hinted(x: str, msg: dict, before: dict | None = None) -> bool:
     """Whether engine input ``x`` agrees with what the game's message says of the click itself, where the state does
     not tell: at a grid's confirm step the bridge mod's ``selfsts.grid_pick`` is the grid index of the card picked
@@ -398,7 +420,9 @@ def forced_run(sh, explains, limit: int = 8) -> list[tuple[int, str, bool, bool]
 
 
 def played_run(sh, explains, used: list[str] | None, before: dict | None, eng: dict | None = None, first=None,
-               limit: int = 3000, seconds: float = 2.5) -> tuple[list[tuple[int, str, bool, bool]], int] | None:
+               limit: int = 3000, seconds: float = 2.5, turns: list[int] | None = None,
+               targets: list[int] | None = None) \
+        -> tuple[list[tuple[int, str, bool, bool]], int] | None:
     """Several cards played before the game stood still once: each was clicked while the one before it resolved, so
     the first idle state the game reports is the one behind them all (the user's run of 2026-12-05, floor 27: five
     Angers in two and a half seconds, the last of which ended the fight; `two_steps` explains two clicks, and the
@@ -413,14 +437,29 @@ def played_run(sh, explains, used: list[str] | None, before: dict | None, eng: d
     the game used that is not in the engine's hand when its turn comes was played by a move before it and not by a
     click (Havoc's card, Double Tap's second play: the mod counts every card used): no move stands for it.
 
-    Besides the cards the clicks may hold one that is no card and not END TURN between them (a potion drunk before
-    the next card), and one that is no card behind them all (END TURN pressed while they resolved).
+    ``turns`` (`used_turns`: the turn each card was used in, the mod's version 22) carries the search over END TURN:
+    a card of a later turn than the engine's stands behind an END TURN, the click's (a move of the result) or the one
+    the env makes by itself behind the turn's last playable card (no move: the env's own step, which the human made;
+    the caller takes the env's steps behind every move but the last as made). The next turn's cards clicked while
+    the hand was still being dealt leave no still state between the turns.
+
+    ``targets`` (`used_targets`: the monster each card was aimed at, the mod's version 22) leaves nothing of a card's
+    play open: without it a run of ten attacks at three monsters is more plays than the search's bounds allow. A
+    target no play of the card has (a card that takes none, used while a monster was hovered) is not read.
+
+    Besides the cards and those END TURNs the clicks may hold one that is no card and not END TURN between them (a
+    potion drunk before the next card), and one that is no card behind them all (END TURN pressed while they
+    resolved).
 
     Returns the moves (`moves`' tuples) and how many of the env's own steps behind the last of them the game's state
-    already holds (as `with_autos`), or None. No move but the last may have an auto-step behind it. ``limit`` engine
-    steps and ``seconds`` bound the search: the pause loop waits on it."""
+    already holds (as `with_autos`), or None. ``limit`` engine steps and ``seconds`` bound the search: the pause loop
+    waits on it."""
     if not used or before is None:
         return None
+    if turns is not None and len(turns) != len(used):
+        turns = None
+    if targets is not None and len(targets) != len(used):
+        targets = None
 
     def held(replica, autos) -> int:
         ep = replica.copy()
@@ -452,11 +491,11 @@ def played_run(sh, explains, used: list[str] | None, before: dict | None, eng: d
             made += 1
             return made > limit or time.monotonic() - started > seconds
 
-        def moves_of(env, rep, path, st):
-            if not path and first is not None:
+        def moves_of(env, rep, path, st, fresh):
+            if fresh and first is not None:
                 return first
             st = st if st is not None else json.loads(rep.state_json())
-            return _moves(env, sh.mask() if not path else env.observation()["mask"][0], rep.legal, lambda: st)
+            return _moves(env, sh.mask() if fresh else env.observation()["mask"][0], rep.legal, lambda: st)
 
         def child(env, rep, mv):
             """The state behind move ``mv``: the env's copy (its own steps made), the replica's (the move alone),
@@ -472,10 +511,63 @@ def played_run(sh, explains, used: list[str] | None, before: dict | None, eng: d
             except Exception:  # noqa: BLE001 - not on the way
                 return None
 
+        def turn_of(rep) -> int:
+            return int((json.loads(rep.state_json()).get("am") or {}).get("turn") or 0)
+
         # A node: env, replica, the moves to it, the replica's state (None: not read yet), the env's own steps behind
-        # its last move, whether the episode ended in them, whether the click that is no card is among the moves.
-        layer = [(sh.env, sh.replica, [], eng, [], False, False)]
-        for u in used:
+        # its last move, whether the episode ended in them, whether the click that is no card is among the moves,
+        # the replica's turn (None without ``turns``), whether the env is still the shadow's own (its mask and
+        # ``first`` then hold).
+        root_turn = int((eng.get("am") or {}).get("turn") or 0) if turns is not None else None
+
+        def potioned(node):
+            """The node, and it behind each click that is no card and not END TURN (one such click a run)."""
+            env, rep, path, st, autos, over, extra, turn, fresh = node
+            yield node
+            if autos or over or extra:
+                return
+            for mv in moves_of(env, rep, path, st, fresh):
+                if mv[1].startswith("play ") or mv[1] == "end":
+                    continue
+                if spent():
+                    raise TimeoutError
+                got = child(env, rep, mv)
+                if got is not None and not got[2] and not got[3] and got[1].kind == "COMBAT_TURN":
+                    yield got[0], got[1], path + [mv], None, [], False, True, turn, False
+
+        def advanced(node, to: int):
+            """The node at turn ``to``: behind the END TURN the env makes by itself (its steps behind the node's last
+            move, made by the human) or the one the human clicked (a move). None when there is no way there."""
+            env, rep, path, st, autos, over, extra, turn, fresh = node
+            for _ in range(6):
+                if turn >= to:
+                    break
+                if over:
+                    return None
+                if autos:
+                    r = rep.copy()
+                    for x in autos:
+                        r.act(x)
+                    rep, st, autos, fresh = r, None, [], False
+                else:
+                    end = next((mv for mv in moves_of(env, rep, path, st, fresh) if mv[1] == "end"), None)
+                    if end is None:
+                        return None
+                    if spent():
+                        raise TimeoutError
+                    got = child(env, rep, end)
+                    if got is None:
+                        return None
+                    env, rep, path, st, autos, over, fresh = got[0], got[1], path + [end], None, got[2], got[3], False
+                    if autos:
+                        continue
+                if rep.kind != "COMBAT_TURN":
+                    return None
+                turn = turn_of(rep)
+            return (env, rep, path, st, autos, over, extra, turn, fresh) if turn == to else None
+
+        layer = [(sh.env, sh.replica, [], eng, [], False, False, root_turn, True)]
+        for j, u in enumerate(used):
             onward, seen = [], set()
 
             def keep(node) -> None:
@@ -484,40 +576,45 @@ def played_run(sh, explains, used: list[str] | None, before: dict | None, eng: d
                     seen.add(key)
                     onward.append(node)
 
+            def expand(node) -> bool:
+                env, rep, path, st, autos, over, extra, turn, fresh = node
+                ids = rep.card_handles().get("hand") or []
+                at = {i for i, e in enumerate(ids) if (name.get(e) == u if u in known else e not in name)}
+                if not at:
+                    if path:
+                        keep(node)
+                    return True
+                if autos or over:
+                    return True
+                plays = [mv for mv in moves_of(env, rep, path, st, fresh)
+                         if mv[1].startswith("play ") and int(mv[1].split()[1]) in at]
+                if targets is not None:
+                    want = "tn" if targets[j] < 0 else f"t{targets[j]}"
+                    plays = [mv for mv in plays if mv[1].split()[2] == want] or plays
+                for mv in plays:
+                    if spent():
+                        return False
+                    got = child(env, rep, mv)
+                    if got is not None:
+                        keep((got[0], got[1], path + [mv], None, got[2], got[3], extra, turn, False))
+                return True
+
             for node in layer:
-                env, rep, path, st, autos, over, extra = node
-                cands = [node]
-                if not (autos or over or extra):
-                    for mv in moves_of(env, rep, path, st):
-                        if mv[1].startswith("play ") or mv[1] == "end":
+                for cand in potioned(node):
+                    if turns is not None and cand[7] is not None and turns[j] > cand[7]:
+                        cand = advanced(cand, turns[j])
+                        if cand is None:
                             continue
-                        if spent():
-                            return None
-                        got = child(env, rep, mv)
-                        if got is not None and not got[2] and not got[3] and got[1].kind == "COMBAT_TURN":
-                            cands.append((got[0], got[1], path + [mv], None, [], False, True))
-                for env, rep, path, st, autos, over, extra in cands:
-                    ids = rep.card_handles().get("hand") or []
-                    at = {i for i, e in enumerate(ids) if (name.get(e) == u if u in known else e not in name)}
-                    if not at:
-                        if path:
-                            keep((env, rep, path, st, autos, over, extra))
-                        continue
-                    if autos or over:
-                        continue
-                    for mv in moves_of(env, rep, path, st):
-                        if not mv[1].startswith("play ") or int(mv[1].split()[1]) not in at:
-                            continue
-                        if spent():
-                            return None
-                        got = child(env, rep, mv)
-                        if got is not None:
-                            keep((got[0], got[1], path + [mv], None, got[2], got[3], extra))
+                        for later in potioned(cand):
+                            if not expand(later):
+                                return None
+                    elif not expand(cand):
+                        return None
             layer = onward
             if not layer:
                 return None
         tails = []
-        for env, rep, path, st, autos, over, extra in layer:
+        for env, rep, path, st, autos, over, extra, turn, fresh in layer:
             if explains(rep):
                 return path, 0
             if autos:
@@ -525,9 +622,9 @@ def played_run(sh, explains, used: list[str] | None, before: dict | None, eng: d
                 if n:
                     return path, n
             elif not over:
-                tails.append((env, rep, path, st))
-        for env, rep, path, st in tails:
-            for mv in moves_of(env, rep, path, st):
+                tails.append((env, rep, path, st, fresh))
+        for env, rep, path, st, fresh in tails:
+            for mv in moves_of(env, rep, path, st, fresh):
                 if mv[1].startswith("play "):
                     continue
                 if spent():
@@ -541,7 +638,7 @@ def played_run(sh, explains, used: list[str] | None, before: dict | None, eng: d
                     n = held(got[1], got[2])
                     if n:
                         return path + [mv], n
-    except Exception:  # noqa: BLE001 - a search that fails explains nothing
+    except Exception:  # noqa: BLE001 - a search that fails (or runs out of its time) explains nothing
         return None
     return None
 

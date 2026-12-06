@@ -484,6 +484,28 @@ def desktop_mode() -> tuple[int, int] | None:
     return found
 
 
+def desktop_refresh() -> float | None:
+    """The refresh rate of the display `desktop_mode` names (``--match-refresh``), or None where it is not known:
+    the rate ``xrandr`` marks as current (``119.86*+``) under the primary output (the first connected one without
+    a primary)."""
+    import re
+
+    try:
+        out = subprocess.run(["xrandr", "--current"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    found, primary, here = None, False, None  # the rate found, whether it is the primary's, the output being read
+    for line in out.splitlines():
+        m = re.match(r"\S+ (dis)?connected( primary)?", line)
+        if m:
+            here = None if m.group(1) else bool(m.group(2))
+            continue
+        m = re.search(r"(\d+(?:\.\d+)?)\*", line) if here is not None and line[:1].isspace() else None
+        if m and (found is None or here and not primary):
+            found, primary = float(m.group(1)), here
+    return found
+
+
 def window_spec(value: str):
     """``--window``'s value: ``WxH`` as ``(W, H)`` (a size the bridge runs in: `gamedir.window_ok`), or ``default``
     (the pinned profile's size again)."""
@@ -759,6 +781,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                          "at that mode). The display must be 16:9. Default off: a window")
     ap.add_argument("--fps", type=int, default=None,
                     help="the game's frame cap (vsync off); 10 matches the engine's tick (default: the profile's 60)")
+    ap.add_argument("--match-refresh", action=argparse.BooleanOptionalAction, default=False,
+                    help="cap the game's frames at the display's refresh rate, vsync on (a local addition): on a "
+                         "display faster than 60 Hz the profile's 60 frames a second are shown unevenly. Without "
+                         "effect with --fps, on a display of 60 Hz or less, and where the rate is not known. "
+                         "Default off: the profile's 60")
     ap.add_argument("--summary", action=argparse.BooleanOptionalAction, default=True,
                     help="print the run's table (sts_bridge.summary) at the end and write summary.txt")
     ap.add_argument("--hud", action=argparse.BooleanOptionalAction, default=False,
@@ -944,6 +971,9 @@ def main(argv: list[str] | None = None) -> int:
     root = gamedir.repo_root()
     out = root / "runs/bridge" / f"{args.name}_{int(time.time())}"
     out.mkdir(parents=True)
+    # --match-refresh: the frame cap is the display's refresh rate where that is faster than the profile's 60.
+    refresh = desktop_refresh() if args.match_refresh and args.fps is None else None
+    cap = round(refresh) if refresh is not None and refresh > 62 else None
     job = {
         "mode": args.mode,
         "seed": seed_str,
@@ -952,7 +982,7 @@ def main(argv: list[str] | None = None) -> int:
         "policy": args.policy,
         "policy_seed": args.policy_seed,
         "model": model,
-        "fps": args.fps or 60,
+        "fps": args.fps or cap or 60,
         "pause": args.pause,
         "actions": _actions(args.actions),
         "out": str(out),
@@ -1026,7 +1056,7 @@ def main(argv: list[str] | None = None) -> int:
                   + ": the game runs in a window (--fullscreen --window WxH names a 16:9 mode of the display)", flush=True)
             full = None
     sized = gamedir.prepare(game, files, agent, check_jar=args.check_jar, fps=args.fps, final_act=final_act,
-                            mod_jar=mod_jar, fullscreen=full,
+                            mod_jar=mod_jar, fullscreen=full, cap=cap,
                             window=None if full else pinned if args.window == "default" else args.window)
 
     env = gamedir.game_env(game)
@@ -1053,6 +1083,7 @@ def main(argv: list[str] | None = None) -> int:
           f"{search_line(search) if search else ''}"
           f"{', the advisor on (K in the game window lists its keys: P you play / the network plays, H the suggestions, O the options, C the deck, L the last rooms)' if advisor else ''}"
           f"{', starting with you playing' if args.advise else ''}"
+          + (f", {cap} frames a second with vsync, the display's {refresh:g} Hz (--no-match-refresh: 60)" if cap else "")
           + (f", full screen {full[0]}x{full[1]} (--no-fullscreen: a window)" if full else
              f", window {sized[0][0]}x{sized[0][1]}" + {"kept": " (kept from the last launch; --window WxH changes it)",
                                                         "asked": " (remembered for the next launches)"}.get(sized[1], "")

@@ -559,6 +559,8 @@ class FakeGame:
         self.echo = False  # a test's human sets it with a click: that click's state arrives once more, as `late`
         self.grid_pick: int | None = None  # the game's grid index of the last input when it was a grid's pick
         self.played: list[str] = []  # the uuid of each card a command or a click played (the cards a card plays apart)
+        self.played_turns: list[int] = []  # the turn each was played in (the mod's version 22)
+        self.played_targets: list[int] = []  # the monster each was aimed at, -1 for none (the same version)
         self.human_inputs: list[tuple[int, str]] = []
         # This combat's shuffled exhaust sets: positions in the engine's exhaust pile, in the game's
         # order (a state's ordinals are its own, so positions are what carries over between states).
@@ -696,7 +698,11 @@ class FakeGame:
             node = self.state()["run"].get("curr_map_node")
             if node is not None:
                 mod["node"] = list(node)
-            mod["played"] = {"n": len(self.played), "last": self.played[-12:]}  # the cards used (its `Advisor.played`)
+            kept = 40 if self.mod >= 22 else 12
+            mod["played"] = {"n": len(self.played), "last": self.played[-kept:]}  # the cards used (its `Advisor.played`)
+            if self.mod >= 22:
+                mod["played"]["turns"] = self.played_turns[-kept:]
+                mod["played"]["targets"] = self.played_targets[-kept:]
             if self.mod >= 20:
                 mod["hand_order"] = True  # the bridge mod's HandOrderPatch: a card put back returns to its place
             if self.mod >= 14 and self.ep.kind == "COMBAT_REWARD":
@@ -776,6 +782,8 @@ class FakeGame:
         self.grid_pick = int(command.split()[1]) if x.startswith("pick grid ") else None
         if x.startswith("play "):
             self.played.append(before["game_state"]["combat_state"]["hand"][int(x.split()[1])]["uuid"])
+            self.played_turns.append(int((eng.get("am") or {}).get("turn") or 0))
+            self.played_targets.append(-1 if x.split()[2] == "tn" else int(x.split()[2][1:]))
         target = grid_cards(eng) if kind == "GRID_SELECT" else None
         if target and x.startswith("pick grid ") and set(target) <= set(eng["player"]["exhaust"]):
             self.exhaust_picks.append((int(x.split()[2]), int(command.split()[1])))

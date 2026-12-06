@@ -228,16 +228,38 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
     /** The first spot at the same card or box (itself when it is the first): the labels there stack from its count. */
     Spot at;
     /** The spot whose label speaks for this one too: itself, or a better-ranked mark of the same card or potion at
-     * another target; {@code sum} is there the probability of them all. */
+     * another target (the label names each target's own probability: {@link #split}). */
     Spot group;
-    float sum;
     int rows;  // (render's scratch: the label rows drawn at this spot so far)
   }
 
-  /** The cards used so far ({@link #receiveCardUsed}): how many, and the uuids of the last {@link #USED_KEPT}. */
-  static final int USED_KEPT = 12;
+  /**
+   * The cards used so far ({@link #receiveCardUsed}): how many, and of the last {@link #USED_KEPT} the uuids and the
+   * turn each was used in (version 22: the turns, and forty kept where there were twelve; a player who clicks faster
+   * than the game resolves has more than twelve cards behind one still state, and END TURN among them).
+   */
+  static final int USED_KEPT = 40;
   private static int used;
   private static final ArrayList<String> usedLast = new ArrayList<>();
+  private static final ArrayList<Integer> usedTurns = new ArrayList<>();
+  /**
+   * The monster each used card was aimed at ({@link UsedTargetPatch}: its index among the room's monsters, -1 for
+   * none), counted by itself ({@code aimed}): reported only while it has counted the cards {@link #receiveCardUsed}
+   * has.
+   */
+  private static int aimed;
+  private static final ArrayList<Integer> usedTargets = new ArrayList<>();
+
+  /**
+   * The frames drawn since the launch and how many of them took longer than each of {@link #FRAME_MS} milliseconds
+   * (version 22, {@code selfsts.frames}): what the game's own loop did, for a report of a picture that is not smooth
+   * (a frame late for the display's refresh shows here; frames shown unevenly by the display do not).
+   */
+  static final float[] FRAME_MS = {10.0F, 20.0F, 35.0F, 70.0F};
+  private static long frameAt;
+  private static long frames;
+  private static final long[] framesOver = new long[FRAME_MS.length];
+  private static float frameMax;
 
   private static volatile Payload latest;
   private static volatile long receivedAt;
@@ -539,16 +561,66 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   public void receiveCardUsed(AbstractCard c) {
     used++;
     usedLast.add(c == null ? "" : c.uuid.toString());
+    usedTurns.add(GameActionManager.turn);
     if (usedLast.size() > USED_KEPT) {
       usedLast.remove(0);
+      usedTurns.remove(0);
     }
   }
 
-  /** {@code selfsts.played}: {@code {"n": the cards used so far, "last": the uuids of the last few, oldest first}}. */
+  /** A card is about to be used at {@code monster} (null: at none): {@link UsedTargetPatch}. */
+  static void noteTarget(AbstractMonster monster) {
+    int i = -1;
+    try {
+      if (monster != null && AbstractDungeon.getMonsters() != null) {
+        i = AbstractDungeon.getMonsters().monsters.indexOf(monster);
+      }
+    } catch (RuntimeException e) {
+      i = -1;
+    }
+    aimed++;
+    usedTargets.add(i);
+    if (usedTargets.size() > USED_KEPT) {
+      usedTargets.remove(0);
+    }
+  }
+
+  /**
+   * {@code selfsts.played}: {@code {"n": the cards used so far, "last": the uuids of the last few, oldest first,
+   * "turns": the turn each was used in, "targets": the monster each was aimed at (its index, -1 for none)}}.
+   */
   static java.util.Map<String, Object> played() {
     java.util.LinkedHashMap<String, Object> m = new java.util.LinkedHashMap<>();
     m.put("n", used);
     m.put("last", new ArrayList<>(usedLast));
+    m.put("turns", new ArrayList<>(usedTurns));
+    if (aimed == used && usedTargets.size() == usedLast.size()) {
+      m.put("targets", new ArrayList<>(usedTargets));
+    }
+    return m;
+  }
+
+  /**
+   * {@code selfsts.frames}: {@code {"n": frames since the launch, "over": how many took longer than each of "ms",
+   * "max": the longest since the message before, in ms, "dump": the longest build of a message since then
+   * ({@link DumpTimePatch}), in ms}}.
+   */
+  static java.util.Map<String, Object> frames() {
+    java.util.LinkedHashMap<String, Object> m = new java.util.LinkedHashMap<>();
+    ArrayList<Object> ms = new ArrayList<>();
+    ArrayList<Object> over = new ArrayList<>();
+    for (int i = 0; i < FRAME_MS.length; i++) {
+      ms.add((int) FRAME_MS[i]);
+      over.add(framesOver[i]);
+    }
+    m.put("n", frames);
+    m.put("ms", ms);
+    m.put("over", over);
+    m.put("max", Math.round(frameMax * 10.0F) / 10.0F);
+    frameMax = 0.0F;
+    // (the message being built is not in it yet: the longest of the builds before it since the last message)
+    m.put("dump", Math.round(DumpTimePatch.max * 10.0F) / 10.0F);
+    DumpTimePatch.max = 0.0F;
     return m;
   }
 
@@ -584,6 +656,18 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
   /** The hotkey, and this frame's marks (resolved here, drawn by {@link #cardGlow} and {@link #render}). */
   @Override
   public void receivePostUpdate() {
+    long now = System.nanoTime();
+    if (frameAt != 0L) {
+      float ms = (now - frameAt) / 1.0e6F;
+      frames++;
+      frameMax = Math.max(frameMax, ms);
+      for (int i = 0; i < FRAME_MS.length; i++) {
+        if (ms > FRAME_MS[i]) {
+          framesOver[i]++;
+        }
+      }
+    }
+    frameAt = now;
     mouseFirst();
     spots.clear();
     cardSpots.clear();
@@ -833,9 +917,11 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
 
   /**
    * The marks that are one card, or one potion, at different targets (a local change, 2026-12-04: their labels were
-   * drawn one over the other): one label at the card or the slot, the first (best-ranked) mark's, with the
-   * probabilities of them all summed, and each target carries its own while the player holds the card ({@link
-   * #render}). Other marks at one place (a potion's use and its discard) keep a label each, stacked ({@code at}).
+   * drawn one over the other): one label at the card or the slot, the first (best-ranked) mark's, naming each
+   * target's own probability ({@link #split}; until 2026-12-05 their sum, which could stand above the number of the
+   * card the network plays: it plays one card at one target, the single likeliest), and each target carries its own
+   * while the player holds the card ({@link #render}). Other marks at one place (a potion's use and its discard) keep
+   * a label each, stacked ({@code at}).
    */
   private static void combine() {
     for (int i = 0; i < spots.size(); i++) {
@@ -845,7 +931,6 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
       }
       a.at = a;
       a.group = a;
-      a.sum = a.p;
       for (int j = 0; j < i; j++) {
         Spot b = spots.get(j);
         if (b.target || !same(a, b)) {
@@ -856,13 +941,64 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         }
         if (a.act != null && a.act.equals(b.act) && b.group == b) {
           a.group = b;
-          if (a.p >= 0.0F && b.sum >= 0.0F) {
-            b.sum += a.p;
-          }
           break;
         }
       }
     }
+  }
+
+  private static String percent(float p) {
+    return Math.round(p * 100.0F) + "%";
+  }
+
+  /**
+   * The probability label of the card or potion at {@code sp} ({@link #combine}'s group head): its own probability,
+   * or, marked at several targets, each target's own in the order the monsters stand from left to right ({@code 30% /
+   * 25%}), a dash for a monster that can be aimed at and is no marked target ({@code 30% / - / 25%}).
+   */
+  private static String split(Spot sp) {
+    ArrayList<Spot> targets = new ArrayList<>();
+    for (Spot t : spots) {
+      if (t.target && t.source != null && t.source.group == sp && t.p >= 0.0F) {
+        targets.add(t);
+      }
+    }
+    if (targets.size() < 2) {
+      return percent(sp.p);
+    }
+    targets.sort((x, y) -> Float.compare(x.cx, y.cx));
+    ArrayList<AbstractMonster> standing = new ArrayList<>();
+    try {
+      for (AbstractMonster mo : AbstractDungeon.getCurrRoom().monsters.monsters) {
+        if (!mo.isDeadOrEscaped()) {
+          standing.add(mo);
+        }
+      }
+      standing.sort((x, y) -> Float.compare(x.hb.cX, y.hb.cX));
+    } catch (RuntimeException e) {
+      standing.clear();
+    }
+    StringBuilder b = new StringBuilder();
+    int named = 0;
+    for (AbstractMonster mo : standing) {
+      Spot at = null;
+      for (Spot t : targets) {
+        if (Math.abs(t.cx - mo.hb.cX) < 1.0F) {
+          at = t;
+          break;
+        }
+      }
+      named += at == null ? 0 : 1;
+      b.append(b.length() == 0 ? "" : " / ").append(at == null ? "-" : percent(at.p));
+    }
+    if (named != targets.size()) {
+      // (A target that is no standing monster: the marked targets alone, left to right.)
+      b.setLength(0);
+      for (Spot t : targets) {
+        b.append(b.length() == 0 ? "" : " / ").append(percent(t.p));
+      }
+    }
+    return b.toString();
   }
 
   /** The potion the player is aiming (its pop-up's Use clicked, the target not yet), or null. */
@@ -1144,12 +1280,12 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         }
         // The labels, stacked from the mark: the policy's probability, then the win rate if the action is taken (it
         // arrives a moment later, so it is the outer one: the probability never moves). A card or a potion marked at
-        // several targets has one label, their sum; a target has its own while its card is held.
+        // several targets has one label, each target's own number (`split`); a target has its own while its card is
+        // held.
         if (sp.target ? !mine : sp.group != sp) {
           continue;
         }
-        float pv = sp.target ? sp.p : sp.sum;
-        boolean prob = pv >= 0.0F && !(sp.rank == 0 && !p.topLabel);
+        boolean prob = sp.p >= 0.0F && !(sp.rank == 0 && !p.topLabel);
         if (!p.labels || (!prob && sp.win == null)) {
           continue;
         }
@@ -1160,7 +1296,7 @@ public final class Advisor implements PostUpdateSubscriber, OnCardUseSubscriber 
         // A box at the top of the screen (the potions' slots): the labels go below it, where they are whole.
         boolean below = sp.card == null && !sp.target && sp.cy + sp.h / 2.0F + 20.0F * s + 1.5F * row > Settings.HEIGHT;
         for (int k = 0; k < 2; k++) {
-          String label = k == 0 ? (prob ? Math.round(pv * 100.0F) + "%" : null) : sp.win;
+          String label = k == 0 ? (prob ? (sp.target ? percent(sp.p) : split(sp)) : null) : sp.win;
           if (label == null) {
             continue;
           }
