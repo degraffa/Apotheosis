@@ -51,6 +51,7 @@ from pathlib import Path
 import numpy as np
 
 from .estimate import COPIES, FIGHT, GOALS, RUN, RUNIC_DOME, TURN, Client, det_seeds, goal_of, recoverable, snapshot
+from .shadow import rules_of
 from .take import detect, free_kill, passed_up  # noqa: F401 - also this module's names (tests, tools)
 
 FLOOR, DECISION_KIND = 3, 0
@@ -605,7 +606,7 @@ def from_job(job: dict, sh, link) -> Hud | None:
         # The odds roll out the bridge's own play: the free-kill take too when it takes them (`take`).
         estimates = {"model": model, "cfg": sh.cfg, "seed": sh.seed_u64, "goal": goal, "policy": hp,
                      "take": policy == "net" and bool(job.get("take_free_kills")),
-                     **({"match_rule": True} if getattr(sh, "match_rule", False) else {})}
+                     **rules_of(sh)}
     procs = int(job.get("hud_procs", 4))
     if procs <= 0:
         estimates = None

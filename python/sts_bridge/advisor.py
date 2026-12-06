@@ -65,6 +65,7 @@ from pathlib import Path
 import numpy as np
 
 from .hud import Sender, describe
+from .shadow import rules_of
 
 # The bridge mod's version with the advisor (``selfsts.autoplay``, the hotkey, the marks).
 ADVISOR_MOD_VERSION = 13
@@ -981,7 +982,7 @@ class Advisor:
                 n = int(self.win.get("procs") or winif.procs())
                 self.win_client = winif.Client(
                     {**init, "cfg": sh.cfg, "seed": sh.seed_u64, "goal": goal_of(sh.stop, sh.final_act),
-                     **({"match_rule": True} if getattr(sh, "match_rule", False) else {})}, n, self._wins,
+                     **rules_of(sh)}, n, self._wins,
                     self.win_out / "advisor_win_workers.log" if self.win_out else None)
                 self.log(f"advisor: the win rate if an option is taken: {n} worker process{'es' if n != 1 else ''}, "
                          f"{int(self.style['win_worlds'])} worlds an option (sts_bridge.winif)")
@@ -1060,7 +1061,8 @@ class Advisor:
         return lines
 
     def _recommend(self, sh, gs: dict, kind: str, cands, command, eng) -> dict | None:
-        if kind == "MATCH_GAME" and getattr(sh, "match_rule", False):
+        if (kind == "MATCH_GAME" and getattr(sh, "match_rule", False)) or (
+                kind == "CHEST" and getattr(sh, "chest_rule", False) and sh.rule_pick() is not None):
             return self._match_rule(sh, gs, kind, cands, command, eng)
         if self.net is None or not cands:
             return None
@@ -1108,14 +1110,20 @@ class Advisor:
         """A Match and Keep pick the env shows for the human (`shadow.Shadow.match_rule`): the network never learned one,
         so the rule's card is marked (the lowest face-down position, what autoplay flips: `shadow.Shadow.rule_pick`) and
         the panel says any card may be flipped; the agent follows whichever is. No options: no policy probability and no
-        win rate to show, and a flip of another card is no disagreement with the network for the log panel."""
+        win rate to show, and a flip of another card is no disagreement with the network for the log panel.
+
+        A closed chest the env leaves to the human (`shadow.Shadow.chest_rule`) likewise: the chest is marked (the
+        rule opens it, as the release's env does by itself), and the game's Skip Chest button is followed too."""
         a = sh.rule_pick()
         x = dict(cands).get(a) if a is not None else None
         if x is None:
             return None
         cmd = command(x)
         label = describe(x, kind, gs, eng)
-        lines = [[["", "dim"], [label, "adv"], ["  any card may be flipped", "dim"]]] if self.style["lines"] else []
+        # (The boss chest has no such button: its relics are skipped once it is open.)
+        note = "  any card may be flipped" if kind == "MATCH_GAME" else \
+            "" if gs.get("room_type") == "TreasureRoomBoss" else "  (Skip Chest leaves it closed)"
+        lines = [[["", "dim"], [label, "adv"], [note, "dim"]]] if self.style["lines"] else []
         return {"decision": len(sh.actions), "kind": kind, "floor": gs.get("floor"), "top": a, "options": [],
                 "marks": [{"cmd": cmd, "p": 1.0}] if cmd else [], "mark_actions": [a] if cmd else [], "shown": [],
                 "free_kill": False, "lines": lines}

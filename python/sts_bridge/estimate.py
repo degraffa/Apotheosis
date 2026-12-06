@@ -409,12 +409,12 @@ def worker(inp=None, out=None) -> int:
 
                     net = Net.load(m["model"])
                     policy, logits = net.greedy, net.logits
-                if m.get("match_rule"):
-                    # The shadow shows Match and Keep's picks for a human (`shadow.Shadow.match_rule`): the bridge's
-                    # own play flips by the rule there, and so do the copies.
-                    from .shadow import with_match_rule
+                if m.get("match_rule") or m.get("chest_rule"):
+                    # The shadow shows Match and Keep's picks and a closed chest for a human (`shadow.Shadow.match_rule`,
+                    # ``chest_rule``): the bridge's own play follows the rule there, and so do the copies.
+                    from .shadow import with_rules
 
-                    policy = with_match_rule(policy)
+                    policy = with_rules(policy, m)
                 if m.get("take"):
                     from .take import kill_for
 

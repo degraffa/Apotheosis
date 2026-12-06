@@ -276,9 +276,9 @@ pub use view::PublicView;
 use crate::buffers::ObsRow;
 use crate::game::{EnvGame, GameStats, ProgressBest, StaticTables, Status};
 use crate::layout::{
-    ACTION_COUNT, Action, CARD_ROWS, CHOOSE_OPTION_BASE, DISCARD_POTION_BASE, IS_POTION_VERB,
-    MAX_HAND, MAX_MONSTERS, MAX_POTIONS, OPTION_ROWS, PLAY_BASE, SELECT_CARD_BASE, SKIP,
-    TARGETS_PER_SOURCE, USE_POTION_BASE,
+    ACTION_COUNT, Action, CARD_ROWS, CHOOSE_OPTION_BASE, CONFIRM, DISCARD_POTION_BASE,
+    IS_POTION_VERB, MAX_HAND, MAX_MONSTERS, MAX_POTIONS, OPTION_ROWS, PLAY_BASE, SELECT_CARD_BASE,
+    SKIP, TARGETS_PER_SOURCE, USE_POTION_BASE,
 };
 use crate::prof::{Lap, Sec};
 use crate::schema::{DecisionKind, Outcome, ev, sc};
@@ -433,6 +433,18 @@ pub struct StsConfig {
     /// the episode's log like the gold claim (the export replays them, the oracle driver and the
     /// bridge send them). Inert in combat episodes (no event).
     pub match_game_auto: bool,
+    /// A closed chest opened by the env itself ([`EnvGame::forced_action`]'s rule at CHEST;
+    /// **default `true`**, the env of before the flag). `false` (a local addition, 2026-12-05, for
+    /// the bridge's advisor: a human may walk past a closed chest, which the real game allows and
+    /// an env that has opened it already cannot follow): the env opens no chest. Where the rule
+    /// would have opened it the decision is the agent's with the one action it leaves, the open
+    /// (`opt 0`): the chest's Proceed is masked ([`StsGame::masked_chest`]; the engine still allows
+    /// it, so the bridge can take a human's), and the single-legal rule leaves the decision alone,
+    /// whatever [`StsConfig::afterstate_nodes`] says. Any policy therefore opens the chest, as the
+    /// rule did, one agent step later. Where the rule left the chest to the agent before (a
+    /// non-boss chest under Cursed Key; the boss chest closed again by a boss relic `skip`) nothing
+    /// changes. No schema change.
+    pub chest_auto: bool,
     /// Discards only for a waiting potion (a mask convention like the reopens, DESIGN §6; the
     /// user's rule of 2026-10-29, notes/research.ideas.md "DISCARD_POTION legal only where a
     /// discard can pay"; module docs of that name; **default `true`** since 2026-11-02, the day
@@ -573,6 +585,7 @@ impl Default for StsConfig {
             deck_select_no_potions: true,
             afterstate_nodes: true,
             match_game_auto: true,
+            chest_auto: true,
             discard_only_for_waiting_potion: true,
             run_ends_at_kill: true,
             secret_portal_decline: true,
@@ -613,6 +626,7 @@ impl fmt::Debug for StsConfig {
             deck_select_no_potions,
             afterstate_nodes,
             match_game_auto,
+            chest_auto,
             discard_only_for_waiting_potion,
             run_ends_at_kill,
             secret_portal_decline,
@@ -645,6 +659,7 @@ impl fmt::Debug for StsConfig {
             .field("deck_select_no_potions", deck_select_no_potions)
             .field("afterstate_nodes", afterstate_nodes)
             .field("match_game_auto", match_game_auto)
+            .field("chest_auto", chest_auto)
             .field(
                 "discard_only_for_waiting_potion",
                 discard_only_for_waiting_potion,
@@ -2139,6 +2154,9 @@ pub struct StsGame {
     /// Whether the current decision's mask leaves out the engine's legal discards
     /// ([`StsConfig::discard_only_for_waiting_potion`] where no potion waits).
     masked_discards: bool,
+    /// Whether the chest's Proceed was left out of the current decision's mask
+    /// ([`StsConfig::chest_auto`] off; [`StsGame::mask_chest`]).
+    masked_chest: bool,
     /// Every engine input applied this episode, in order.
     inputs: Vec<Input>,
     /// The episode started at Neow (`Game::new_run`; [`act::neow_start`]): its export line is a
@@ -2637,6 +2655,7 @@ impl StsGame {
         (self.masked_reopens, self.masked_cancel) = self.mask_reopens();
         self.masked_deck_potions = self.mask_deck_potions();
         self.masked_discards = self.mask_discards();
+        self.masked_chest = self.mask_chest();
         // playable_now[h]: some PLAY(h, ·) is legal in the mask.
         for h in 0..MAX_HAND {
             let base = PLAY_BASE as usize + h * TARGETS_PER_SOURCE;
@@ -2909,6 +2928,44 @@ impl StsGame {
         }
         self.refresh_legal();
         self.masked_deck_potions
+    }
+
+    /// Whether the env's rule opens the chest of the current CHEST decision ([`EnvGame::forced_action`]
+    /// under [`StsConfig::chest_auto`]): the open is enabled, the chest is not the boss chest
+    /// closed again by a boss relic `skip`, and it is the boss chest or there is no Cursed Key.
+    /// Reads the mask's option rows as [`mask::mask_into`] left them (the reopen convention masks
+    /// the reopen itself). False at any other decision.
+    fn chest_rule_opens(&self) -> bool {
+        if self.phase != Phase::At(DecisionKind::Chest) {
+            return false;
+        }
+        let g = &self.g;
+        let boss = g.room.class == RoomClass::TreasureRoomBoss;
+        self.mask[CHOOSE_OPTION_BASE as usize] != 0
+            && !self.reopens.boss_relics_skipped(g)
+            && (boss || !sts_engine::characters::abstract_player::has_relic(g, RelicId::CursedKey))
+    }
+
+    /// The chest's Proceed left out of the mask with [`StsConfig::chest_auto`] off, where the
+    /// rule would have opened the chest ([`Self::chest_rule_opens`]): the open is then the
+    /// decision's one action. Runs on the mask after the reopens' (a masked reopen is no open).
+    /// Returns whether it was masked. On: the mask of before (the env opens the chest itself).
+    fn mask_chest(&mut self) -> bool {
+        if self.cfg.chest_auto || self.mask[CONFIRM as usize] == 0 || !self.chest_rule_opens() {
+            return false;
+        }
+        self.mask[CONFIRM as usize] = 0;
+        true
+    }
+
+    /// Whether the current decision's mask leaves out the chest's Proceed
+    /// ([`StsConfig::chest_auto`] off, at a chest the rule would open).
+    pub fn masked_chest(&mut self) -> bool {
+        if !self.phase.live() {
+            return false;
+        }
+        self.refresh_legal();
+        self.masked_chest
     }
 
     /// The discards left out of the current decision's mask under
@@ -3363,6 +3420,7 @@ impl EnvGame for StsGame {
             masked_cancel: false,
             masked_deck_potions: false,
             masked_discards: false,
+            masked_chest: false,
             inputs: Vec::with_capacity(512),
             neow_start: false,
             start_act: 0,
@@ -3688,6 +3746,11 @@ impl EnvGame for StsGame {
     /// phase (the env's `turn` contract: 0 out of combat, so the trainer's row classes agree),
     /// which the decision kind's class ([`out_of_combat`]) matches everywhere today (checked).
     fn single_legal_auto(&self) -> bool {
+        // (A chest left to the agent, [`StsConfig::chest_auto`] off: its open is no auto-step.)
+        if !self.cfg.chest_auto && self.phase == Phase::At(DecisionKind::Chest) && self.masked_chest
+        {
+            return false;
+        }
         if !self.cfg.afterstate_nodes {
             return true;
         }
@@ -3728,7 +3791,8 @@ impl EnvGame for StsGame {
     ///   still free; full slots leave the item to the agent (DISCARD_POTION then counts for the
     ///   single-legal test, [`EnvGame::discard_potion_counts`]; after a discard the auto chain
     ///   claims it);
-    /// - at CHEST the closed chest is opened (`opt 0`: its tier is hidden until then and leaving
+    /// - with [`StsConfig::chest_auto`] (on by default), at CHEST the closed chest is opened
+    ///   (`opt 0`: its tier is hidden until then and leaving
     ///   it gains nothing), unless it is a non-boss chest under Cursed Key (opening then adds a
     ///   curse to its reward, J:relics/CursedKey.java:39-44, which spares the boss chest: the
     ///   agent's choice) or the boss chest closed again by a boss relic `skip` (whose reopen the
@@ -3778,18 +3842,10 @@ impl EnvGame for StsGame {
                 gold.or_else(potion)
                     .map(|i| Action::ChooseOption { row: i as u8 })
             }
-            Phase::At(DecisionKind::Chest) => {
+            Phase::At(DecisionKind::Chest) if self.cfg.chest_auto => {
                 self.refresh_legal();
-                let g = &self.g;
-                let boss = g.room.class == RoomClass::TreasureRoomBoss;
-                (self.option_enabled[0]
-                    && !self.reopens.boss_relics_skipped(g)
-                    && (boss
-                        || !sts_engine::characters::abstract_player::has_relic(
-                            g,
-                            RelicId::CursedKey,
-                        )))
-                .then_some(Action::ChooseOption { row: 0 })
+                self.chest_rule_opens()
+                    .then_some(Action::ChooseOption { row: 0 })
             }
             _ => None,
         }

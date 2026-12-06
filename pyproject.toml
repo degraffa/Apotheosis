@@ -1,12 +1,12 @@
 # The released bridge: `sts_bridge` (the agent that plays the real game through the mods) and the few `sts_train`
 # modules it reads at play time, plain Python run in place from python/ (`uv sync` installs it editable, so the agent
 # finds the folder's models/, mod/ and ext-tools/ from its own path). The engine, `sts_env` with its compiled core,
-# is the package `self-sts-engine` (engine/, Rust): `uv sync` installs the prebuilt wheel for your platform from this
-# repository's GitHub release (`[tool.uv.sources]` below), so it needs no Rust and no C compiler. The networks run in
+# is the package `self-sts-engine` (engine/, Rust): in this fork `uv sync` builds it from crates/ (`[tool.uv.sources]`
+# below: Rust and a C compiler are needed; upstream's release installs a prebuilt wheel instead). The networks run in
 # numpy; the full-strength search (``./play --search full``) runs the trainer's own search code in torch, in an
 # environment of its own.
 #
-#   uv sync          -> .venv: numpy, the engine's wheel, the bridge
+#   uv sync          -> .venv: numpy, the engine (built here), the bridge
 #   UV_PROJECT_ENVIRONMENT=.venv-torch uv sync --group bridge-torch
 #                    -> .venv-torch: the same plus torch, for ./play --search full (inference only; README.md)
 #
@@ -37,15 +37,11 @@ packages = ["python/sts_bridge", "python/sts_train"]
 dev-mode-dirs = ["python"]
 
 [tool.uv.sources]
-# The engine: the release's prebuilt wheel for this platform (its tag's assets, attached by .github/workflows/wheels.yml);
-# any other platform builds it from engine/ (Rust and a C compiler; README.md, "Building from source").
-self-sts-engine = [
-    { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.0.0/self_sts_engine-1.0.0-cp311-abi3-win_amd64.whl", marker = "sys_platform == 'win32' and platform_machine == 'AMD64'" },
-    { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.0.0/self_sts_engine-1.0.0-cp311-abi3-macosx_11_0_arm64.whl", marker = "sys_platform == 'darwin' and platform_machine == 'arm64'" },
-    { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.0.0/self_sts_engine-1.0.0-cp311-abi3-macosx_10_12_x86_64.whl", marker = "sys_platform == 'darwin' and platform_machine == 'x86_64'" },
-    { url = "https://github.com/StS-Apotheosis/Apotheosis/releases/download/v1.0.0/self_sts_engine-1.0.0-cp311-abi3-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", marker = "sys_platform == 'linux' and platform_machine == 'x86_64'" },
-    { path = "engine", marker = "(sys_platform != 'win32' or platform_machine != 'AMD64') and (sys_platform != 'darwin' or platform_machine != 'arm64') and (sys_platform != 'darwin' or platform_machine != 'x86_64') and (sys_platform != 'linux' or platform_machine != 'x86_64')" },
-]
+# The engine: built here from engine/ and crates/ (Rust and a C compiler; README.md, "Building from source"). This fork
+# changes the engine (`sts.chest_auto`: the advisor follows a human who walks past a closed chest), so the release's
+# prebuilt wheels no longer serve it. After a change to crates/ or engine/:
+#   uv sync --reinstall-package self-sts-engine
+self-sts-engine = { path = "engine" }
 # torch for the search: PyPI's everywhere (macOS: MPS on Apple silicon; Linux: CUDA 13, else the CPU), but on Windows,
 # where PyPI's build is CPU-only, PyTorch's own CUDA 13.0 build (an NVIDIA driver 580 or newer; else the CPU).
 torch = [{ index = "pytorch-cu130", marker = "sys_platform == 'win32'" }]

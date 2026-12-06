@@ -135,38 +135,64 @@ def env_config(ascension: int, base: dict | None = None, stop: str = "act_end", 
     return cfg
 
 
-# The live schema's ``decision_kind`` column and Match and Keep's code in it (`rule_pick`; read once, when first needed).
+# The live schema's ``decision_kind`` column, Match and Keep's code in it and the chest's (`rule_pick`; read once, when
+# first needed).
 _MATCH_KIND: tuple[int, int] | None = None
 
 
-def rule_pick(obs: dict, mask) -> int | None:
-    """Match and Keep's rule (`sts::mod`'s docs "Match and Keep by rule", the env's ``match_game_pick``) at a MATCH_GAME
-    decision the env shows: the CHOOSE_OPTION action of the lowest face-down board position (the option rows are the
-    engine's ``opt i``, enabled while card ``i`` is face down), so a pick made here is the input the env's own rule
-    applies. None at any other decision (``obs``' ``scalars.decision_kind``)."""
+def rule_pick(obs: dict, mask, match: bool = True, chest: bool = False) -> int | None:
+    """The action of a rule the release's env applies by itself, at a decision an env shows for a human's sake (None at
+    any other decision; ``obs``' ``scalars.decision_kind``):
+
+    - ``match``: Match and Keep's rule (`sts::mod`'s docs "Match and Keep by rule", the env's ``match_game_pick``) at a
+      MATCH_GAME decision: the CHOOSE_OPTION action of the lowest face-down board position (the option rows are the
+      engine's ``opt i``, enabled while card ``i`` is face down);
+    - ``chest``: the closed chest's opening (``opt 0``) at a CHEST decision whose Proceed the env masks (``sts.chest_auto``
+      false: exactly the chests the env's rule opens; a chest under Cursed Key, both actions in the mask, is the
+      network's as ever).
+
+    So a pick made here is the input the env's own rule applies."""
     global _MATCH_KIND
     if _MATCH_KIND is None:
         from sts_env import VecEnv
 
         sch = VecEnv(1, num_threads=1).schema()
-        _MATCH_KIND = (sch.col("scalars", "decision_kind"), list(sch.enums["decision_kind"]).index("MATCH_GAME"))
-    col, code = _MATCH_KIND
-    if int(np.asarray(obs["scalars"]).reshape(-1)[col]) != code:
-        return None
-    from sts_env.layout import CHOOSE_OPTION_BASE, OPTION_ROWS
+        kinds = list(sch.enums["decision_kind"])
+        _MATCH_KIND = (sch.col("scalars", "decision_kind"), kinds.index("MATCH_GAME"), kinds.index("CHEST"))
+    col, match_code, chest_code = _MATCH_KIND
+    kind = int(np.asarray(obs["scalars"]).reshape(-1)[col])
+    from sts_env.layout import CHOOSE_OPTION_BASE, CONFIRM, OPTION_ROWS
 
-    rows = np.nonzero(np.asarray(mask).reshape(-1)[CHOOSE_OPTION_BASE : CHOOSE_OPTION_BASE + OPTION_ROWS])[0]
-    return int(CHOOSE_OPTION_BASE + rows[0]) if rows.size else None
+    m = np.asarray(mask).reshape(-1)
+    if match and kind == match_code:
+        rows = np.nonzero(m[CHOOSE_OPTION_BASE : CHOOSE_OPTION_BASE + OPTION_ROWS])[0]
+        return int(CHOOSE_OPTION_BASE + rows[0]) if rows.size else None
+    if chest and kind == chest_code and not m[CONFIRM] and m[CHOOSE_OPTION_BASE]:
+        return int(CHOOSE_OPTION_BASE)
+    return None
 
 
-def with_match_rule(policy):
-    """``policy(obs, mask) -> action`` with Match and Keep played by the rule (`rule_pick`): for the rollouts of a shadow
-    whose env shows the picks (`Shadow.match_rule`), which the network never learned to make."""
+def with_match_rule(policy, match: bool = True, chest: bool = False):
+    """``policy(obs, mask) -> action`` with Match and Keep played by the rule and a closed chest opened (`rule_pick`):
+    for the rollouts of a shadow whose env shows those decisions (`Shadow.match_rule`, `Shadow.chest_rule`), which the
+    network never learned to make."""
     def play(obs, mask):
-        a = rule_pick(obs, mask)
+        a = rule_pick(obs, mask, match, chest)
         return policy(obs, mask) if a is None else a
 
     return play
+
+
+def rules_of(sh) -> dict:
+    """The rules a shadow's own play follows where its env shows a decision for a human's sake, as the keys the worker
+    processes read (`with_rules`): ``match_rule``, ``chest_rule``, each only when on."""
+    return {k: True for k in ("match_rule", "chest_rule") if getattr(sh, k, False)}
+
+
+def with_rules(policy, m: dict):
+    """``policy`` under the rules message ``m`` names (`rules_of`'s keys): itself when it names none."""
+    match, chest = bool(m.get("match_rule")), bool(m.get("chest_rule"))
+    return with_match_rule(policy, match, chest) if match or chest else policy
 
 
 class Shadow:
@@ -178,7 +204,12 @@ class Shadow:
     are the env's decisions (``sts.match_game_auto`` false), so the human can flip any card and the env follows; where
     the config played them by the rule, ``match_rule`` is then True and the agent's own picks are still the rule's
     (`rule_pick`), never the network's, which never saw such a decision. Every other rule of play stays the config's,
-    and a run that never meets the event is the same run, input for input."""
+    and a run that never meets the event is the same run, input for input.
+
+    The same run leaves a closed chest to the human (``sts.chest_auto`` false, where the engine has the key: this
+    fork's, built from crates/; the release's wheel does not, and the env then opens every chest as before):
+    ``chest_rule`` is then True, the chest's opening is a step of the agent's (`rule_pick`: the input the env applied
+    by itself), and a human's Proceed past the closed chest is an action the engine allows (`step`'s ``unmasked``)."""
 
     def __init__(self, seed: int, ascension: int, env_base: dict | None = None, stop: str = "act_end",
                  final_act: bool = False, free_kill: bool | None = None, match_picks: bool = False):
@@ -192,7 +223,18 @@ class Shadow:
         if self.match_rule:
             self.cfg["sts"]["match_game_auto"] = False  # (the config's own false is the network's: its picks stand)
         content = self.cfg["sts"].get("content", "exact")
-        self.env = EnvEpisode(self.cfg, self.seed_u64)
+        self.chest_rule = False
+        if match_picks and self.cfg["sts"].get("chest_auto", True):
+            self.cfg["sts"]["chest_auto"] = False
+            try:
+                self.env = EnvEpisode(self.cfg, self.seed_u64)
+                self.chest_rule = True
+            except ValueError as e:
+                if "chest_auto" not in str(e):
+                    raise
+                del self.cfg["sts"]["chest_auto"]  # (an engine without the key: the release's wheel)
+        if not self.chest_rule:
+            self.env = EnvEpisode(self.cfg, self.seed_u64)
         self._obs = self.env.observation()
         self.actions: list[int] = []
         # The replica embarks as the env's class (``sts.character``, absent: the Ironclad), so a
@@ -247,12 +289,12 @@ class Shadow:
         return self._obs
 
     def rule_pick(self) -> int | None:
-        """The agent's action at a Match and Keep pick under ``match_rule`` (`rule_pick`'s, the input the release's env
-        applies by itself there); None anywhere else, and without ``match_rule`` (the env makes no such decision, or the
-        network makes it)."""
-        if not self.match_rule or self.done:
+        """The agent's action at a Match and Keep pick under ``match_rule`` and at a closed chest under ``chest_rule``
+        (`rule_pick`'s, the input the release's env applies by itself there); None anywhere else, and without the rules
+        (the env makes no such decision, or the network makes it)."""
+        if not (self.match_rule or self.chest_rule) or self.done:
             return None
-        return rule_pick(self._obs, self.mask())
+        return rule_pick(self._obs, self.mask(), self.match_rule, self.chest_rule)
 
     def step(self, action: int, unmasked: bool = False, input: str | None = None) -> None:
         """Takes one agent action in the env; its engine inputs are then ``take_inputs()``. For the advisor (a

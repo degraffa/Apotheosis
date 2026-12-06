@@ -385,6 +385,7 @@ const STS_KEYS: &[&str] = &[
     "deck_select_no_potions",
     "afterstate_nodes",
     "match_game_auto",
+    "chest_auto",
     "discard_only_for_waiting_potion",
     "run_ends_at_kill",
     "secret_portal_decline",
@@ -647,6 +648,13 @@ fn parse_config(cfg: Option<&Bound<'_, PyDict>>) -> PyResult<(EnvConfig, GameCon
             // position at every MATCH_GAME decision. `StsConfig::match_game_auto`.
             if let Some(v) = get(&t, "match_game_auto")? {
                 sts.match_game_auto = v;
+            }
+            // A closed chest opened by the env (on by default; `false` a local addition of
+            // 2026-12-05 for the bridge's advisor: the chest is the agent's decision with the open
+            // its one unmasked action, so a human's Proceed past it can be followed; no schema
+            // change). `StsConfig::chest_auto`.
+            if let Some(v) = get(&t, "chest_auto")? {
+                sts.chest_auto = v;
             }
             // Discards only for a waiting potion (the user's rule of 2026-10-29; on by default
             // since 2026-11-02, `false` the discards of before; no schema change): DISCARD_POTION

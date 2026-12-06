@@ -145,6 +145,11 @@ every output matches.
 
 ### Building from source
 
+**This fork always does**: its engine has one more switch than the release's (`sts.chest_auto`: off for a run a human
+plays, so the advisor can follow a closed chest that is walked past), `pyproject.toml` already names
+`self-sts-engine = { path = "engine" }`, and `uv sync` (which `./play` runs) compiles the engine the first time, about a
+minute. Rust must be on the `PATH` for that (`~/.cargo/bin`).
+
 For developers who change the engine (`crates/`, `engine/`), and for platforms without a prebuilt engine (where
 `uv sync` does this by itself). You need [Rust](https://rustup.rs) (rustup installs the pinned toolchain,
 `rust-toolchain.toml`, by itself) and a C compiler and linker: Xcode's command line tools on macOS
