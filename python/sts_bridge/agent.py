@@ -413,6 +413,17 @@ class Back:
         self.room = room
 
 
+class Onward:
+    """`_play`'s ``hold_step`` and ``before_auto`` when the human made the env's own step and clicked on before the game
+    stood still: ``moves`` are those clicks as ``advise`` gives a human's moves, ``autos`` what `_play` keeps as its
+    ``auto_made`` (how many of the env's own steps behind the last of them the game's state holds too, and the
+    game's message), or None."""
+
+    def __init__(self, moves: list, autos: tuple | None):
+        self.moves = moves
+        self.autos = autos
+
+
 def run_shadow(job: dict, link: Link) -> dict:
     """G2/G4: the shadow engine at the job's seed. Each env decision's action (``job["policy"]``:
     ``random``, uniform over the env's legal actions from ``policy_seed``) goes to the env; each
@@ -1089,11 +1100,70 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         """`report`, or under the human's hand `lost_run`: nothing closes the game on the human."""
         return lost_run(why, **extra) if in_hand else report(why, **extra)
 
-    def before_auto(x: str):
+    def onward(x: str, m: dict):
+        """The human made the env's own step ``x``, the last of the steps in hand, and clicked on before the game stood
+        still: the game's message ``m`` is the state behind those clicks (a forced END TURN and the next turn's first
+        cards, clicked while the hand was dealt; a local addition, 2026-12-06: `hold_step` and `before_auto` knew the
+        state behind the step alone, and the simulator's human who did this lost the agent on floor 1). The clicks,
+        searched for behind the step as the pause loop searches at a decision (one move, the cards the bridge mod
+        names, two moves, a move and the env's own steps behind it), in an `Onward`; None when nothing explains
+        ``m``."""
+        try:
+            before = sh.replica_state()
+            post = sh.replica.copy()
+            post.act(x)
+            if post.kind == "TERMINAL":
+                return None
+            ahead = Ahead(sh, sh.env, post, [])
+            open_moves = moves(ahead, json.loads(post.state_json()))
+
+            def explains(ep) -> bool:
+                return not (differs_after(before, ep, m) or extra_diffs(json.loads(ep.state_json()), m))
+
+            # The game's state at the step, where the message in hand is it: its cards' names (`played_run`).
+            shown = msg.get("game_state") if "game_state" in msg and not differs_safely(sh.replica, msg) else None
+            used = used_since(shown, m["game_state"]) if shown is not None else None
+
+            def cards():
+                return played_run(sh, explains, used, shown, before, turns=used_turns(shown, m["game_state"]),
+                                  targets=used_targets(shown, m["game_state"]), start=(sh.env, post, []))
+
+            found, autos = None, 0
+            for mv in open_moves:
+                try:
+                    ep = post.copy()
+                    ep.act(mv[1])
+                    if explains(ep):
+                        found = [mv]
+                        break
+                except Exception:  # noqa: BLE001 - an input the copy or the comparator refuses explains nothing
+                    continue
+            if found is None and used and len(used) > 1:
+                found, autos = cards() or (None, 0)
+            if found is None:
+                found = two_steps(ahead, lambda ep, x1, x2: explains(ep), open_moves)
+            if found is None:
+                found, autos = with_autos(ahead, explains, open_moves) or (None, 0)
+            if found is None and used and len(used) == 1:
+                found, autos = cards() or (None, 0)
+            if not found:
+                return None
+            out = [(a, masked, y, None, override, None) for a, y, masked, override in found]
+            if not autos:
+                out[-1] = out[-1][:3] + (m,) + out[-1][4:]
+            link.log(f"advisor: the game's own step {x!r} and what was clicked behind it ({out[-1][2]!r} last) came as "
+                     f"one state, at decision {len(sh.actions)} (floor {before['run']['floor']}): followed")
+            return Onward(out, (autos, m) if autos else None)
+        except Exception:  # noqa: BLE001 - a search that fails explains nothing: the caller's own answer stands
+            return None
+
+    def before_auto(x: str, last: bool = False):
         """In a run the human holds, before the bridge sends the env's own next step ``x`` (the gold's claim, a forced
         END TURN): what the newest message already here says. None: the game stands where the step is for (or nothing
         newer came), so the bridge sends it; a message: the human made that very step first (it is theirs, nothing is
-        sent); a string: something else was clicked first (why the agent cannot go on: the env has taken ``x``)."""
+        sent); an `Onward`: they made it and clicked on before the game stood still (``last``: ``x`` is the last of
+        the steps in hand, `onward`); a string: something else was clicked first (why the agent cannot go on: the env
+        has taken ``x``)."""
         m, polls = drained(), 0
         shown = (msg.get("game_state") or {}).get("screen_name")
         while m is not None and "game_state" in m and "error" not in m:
@@ -1106,20 +1176,23 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             # A screen the player opened to look at something is waited on, as the pause loop waits on it.
             peek = m["game_state"].get("screen_name") in PEEK_SCREENS and m["game_state"].get("screen_name") != shown
             if idle(m) and not peek or polls >= LOST_POLLS:
-                return f"a click landed before the bridge's own step {x!r}"
+                go = onward(x, m) if last and idle(m) and not peek else None
+                return go if go is not None else f"a click landed before the bridge's own step {x!r}"
             polls += not peek  # a click still resolves: its state comes with a later message
             link.send(f"wait {POLL_FRAMES}")
             m = link.recv()
             m = m if m is None else getattr(link, "drain", lambda n: n)(m)
         return None
 
-    def hold_step(x: str, kind: str):
+    def hold_step(x: str, kind: str, last: bool = False):
         """Under the human's hand one of the env's own steps is theirs to click: the forced END TURN (no card to play,
         no potion to use: ``job["manual_end"]``), and every other step the env takes by itself (a hand selection's
         confirm, a chest's opening, Match and Keep's picks: ``job["manual_steps"]``). Both are launch's defaults and
         local additions (the user, 2026-12-04: nothing is clicked for them): the release's bridge sends the step. The
         bridge sends nothing, marks where the step is clicked (`advisor.Advisor.forced`) and polls. Returns the
-        game's message once it shows the step made (the click was the human's: `before_auto`'s answer), None once
+        game's message once it shows the step made (the click was the human's: `before_auto`'s answer), an `Onward`
+        when it shows the step made and more clicked behind it before the game stood still (``last``: ``x`` is the
+        last of the steps in hand, `onward`), None once
         the key gave the run back to the network or the game closed (the bridge sends the step), or a string when
         something else was clicked (why the agent cannot go on: the env has taken ``x``, so no other move can be
         followed from here). On a selection screen a state that is neither is waited on while the screen stays up:
@@ -1153,6 +1226,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
 
         stand, picked = at_step(msg)
         strange, told, back = 0, False, None
+        sought = None  # the state the clicks behind the step were last searched for at (`onward`: once a state)
 
         def put_back(m: dict) -> str:
             """The selection with the picked card back in hand: that card marked (once a state). Its state's key."""
@@ -1211,6 +1285,13 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             if kind in ("HAND_SELECT", "GRID_SELECT") and m["game_state"].get("screen_type") == screen:
                 back = put_back(m)
                 continue
+            if last:
+                sig = json.dumps({k: v for k, v in m["game_state"].items() if k != "playtime"}, sort_keys=True)
+                if sig != sought:
+                    sought = sig
+                    go = onward(x, m)
+                    if go is not None:
+                        return go
             strange += 1
             if strange >= LOST_POLLS and m["game_state"].get("screen_name") not in PEEK_SCREENS:
                 if back is not None:
@@ -1802,15 +1883,20 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 by_human, after_human, human_how, note = True, made if left == 1 else None, "auto", None
             elif in_hand and not by_human:
                 chain = claims_ahead(x, i) if manual_claims and not humans else []
-                first = hold_claims(chain) if chain else before_auto(x)
+                first = hold_claims(chain) if chain else before_auto(x, i >= len(pending))
                 # (a reward screen's claim that `hold_claims` left is held only where the claims are the human's:
                 # under --auto-pickup the bridge sends it, as the release does)
                 if first is None and (manual_end if x == "end" and kind == "COMBAT_TURN"
                                       else manual_steps and (manual_claims or kind != "COMBAT_REWARD")):
-                    first = hold_step(x, kind)
+                    first = hold_step(x, kind, i >= len(pending))
                 if isinstance(first, str):
                     return lost_run(first, input=x)
-                if isinstance(first, tuple):
+                if isinstance(first, Onward):
+                    # The human made this step and clicked on before the game stood still: the step has no message
+                    # of its own, and the clicks behind it are the human's moves to take next (as `advise`'s).
+                    humans, auto_made, through = list(first.moves), first.autos, True
+                    by_human, after_human, human_how, note = True, None, "auto", None
+                elif isinstance(first, tuple):
                     # The human took the first n of the reward screen's claims (`hold_claims`): this step and the
                     # n - 1 behind it are theirs; the message, when there is one, is the last one's.
                     made, n = first
