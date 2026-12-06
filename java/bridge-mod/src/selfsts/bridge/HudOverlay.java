@@ -107,6 +107,15 @@ public class HudOverlay implements RenderSubscriber {
   /** The win-probability panel's latest payload ({@link WPanel}; version 10) and when it came. */
   private static volatile WPanel latestW;
   private static volatile long receivedWAt;
+  /**
+   * The run each of the two payloads came in ({@link #runSeed}; version 27): a panel is its run's, and is not drawn
+   * over another. Before, the last run's win-probability panel stood greyed in the next run until it had been silent
+   * for {@link #HIDE_NANOS}, half a minute (the user, 2026-12-06, of a run started from the main menu's advised panel
+   * ten seconds after the last one's end: "the win tracker seems to be for the old game for a moment"; a run's own
+   * panel begins at its first map screen).
+   */
+  private static volatile Long latestSeed;
+  private static volatile Long latestWSeed;
   static volatile int malformed;
   private boolean broken;
   /**
@@ -258,13 +267,44 @@ public class HudOverlay implements RenderSubscriber {
     long now = System.nanoTime();
     if (lines != null) {
       latest = lines;
+      latestSeed = runSeed();
       receivedAt = now;
     }
     if (w != null) {
       latestW = w;
+      latestWSeed = runSeed();
       receivedWAt = now;
     }
     return lines != null || w != null || adv || menu;
+  }
+
+  /**
+   * The seed of the run the game is in or was last in ({@code Settings.seed}: set when a run starts or is loaded, and
+   * left as it is at the main menu), or null where there is none or no game to ask (build.sh's check: no libGDX
+   * application, and the game's {@code Settings} is then not even loaded, its logging would open a file of its own in
+   * the folder the check runs in).
+   */
+  static Long runSeed() {
+    try {
+      return Gdx.app == null ? null : Settings.seed;
+    } catch (Throwable e) {
+      return null;
+    }
+  }
+
+  /** Whether a payload that came in the run of seed {@code seed} is of the run the game is in. */
+  private static boolean ofThisRun(Long seed) {
+    Long now = runSeed();
+    return seed == null ? now == null : seed.equals(now);
+  }
+
+  /**
+   * The panels' payloads dropped (the main menu's advised panel was clicked: {@link AdvisedRun}; what the last run
+   * left is not the next one's, on whatever seed it is played).
+   */
+  static void forget() {
+    latest = null;
+    latestW = null;
   }
 
   /** The payload's lines, or null when it is not one (any exception: malformed). */
@@ -536,15 +576,16 @@ public class HudOverlay implements RenderSubscriber {
 
   private void render(SpriteBatch sb) {
     keysDrawn = 0;
-    List<Line> lines = latest;
+    // (A panel of another run than the one on the screen is none: `latestSeed`.)
+    List<Line> lines = ofThisRun(latestSeed) ? latest : null;
+    WPanel wp = ofThisRun(latestWSeed) ? latestW : null;
     List<Line> advLines = Advisor.panel();
-    if ((lines == null && latestW == null && advLines == null) || CardCrawlGame.mode != CardCrawlGame.GameMode.GAMEPLAY
+    if ((lines == null && wp == null && advLines == null) || CardCrawlGame.mode != CardCrawlGame.GameMode.GAMEPLAY
         || AbstractDungeon.player == null || CardCrawlGame.dungeon == null) {
       return;
     }
     long now = System.nanoTime();
     long age = lines == null ? Long.MAX_VALUE : now - receivedAt;
-    WPanel wp = latestW;
     long wAge = wp == null ? Long.MAX_VALUE : now - receivedWAt;
     if (age > HIDE_NANOS) {
       hudWidth.width = 0.0F;  // the next run's panel starts at its own width

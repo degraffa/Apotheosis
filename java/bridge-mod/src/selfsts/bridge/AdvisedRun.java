@@ -149,6 +149,7 @@ public class AdvisedRun {
         return;
       }
       Advisor.autoplay = !"off".equalsIgnoreCase(System.getProperty(Advisor.AUTOPLAY_PROPERTY, "on"));
+      HudOverlay.forget();  // (version 27: the last run's win-probability panel is not the next run's)
       requests++;
     }
   }

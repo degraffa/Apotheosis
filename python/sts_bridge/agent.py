@@ -188,6 +188,13 @@ class Link:
     def recv(self) -> dict | None:
         return self._take(self.inbox.get())
 
+    def wait(self, seconds: float):
+        """`recv` with a limit: the message, None (the game closed stdin), or False when none came in ``seconds``."""
+        try:
+            return self._take(self.inbox.get(timeout=max(0.0, seconds)))
+        except queue.Empty:
+            return False
+
     def drain(self, msg: dict | None = None) -> dict | None:
         """The newest message already received, or ``msg`` when none waits (each one read is logged)."""
         while True:
@@ -238,15 +245,53 @@ def run_log(job: dict, link: Link) -> dict:
         }
 
 
+# `start_run` under ``job["started"]``: how long the run the command asked for may take to be there before the command
+# is sent again (the game's fade from the main menu and its first dungeon take about a second and a half).
+START_GRACE = 20.0
+
+
+def job_character(job: dict) -> str:
+    """The class the job's run is started as, which is its shadow's (`run_shadow`): under the policy ``net`` the
+    network's own (its ``agent.json``'s env config), else the job's (the Ironclad by default). Loads no weights."""
+    from .shadow import character_of
+
+    if job.get("policy") == "net":
+        from .net import model_files
+
+        return character_of(json.loads(model_files(job["model"])[0].read_text())["env_config"])
+    return job.get("character", character_of(job.get("env_config")))
+
+
 def start_run(job: dict, link: Link, character: str = "ironclad") -> dict | None:
     """From the main menu, starts the job's seeded run as ``character`` (the shadow's class: `start_command`); returns
-    the first in-run state."""
+    the first in-run state.
+
+    Under ``job["started"]`` (`next_run`) the command has gone out already, at the click on the main menu's panel and
+    before this run's networks were loaded: what the menu still says meanwhile is passed over and nothing is sent (a
+    second ``start`` that reached the game once its dungeon was being made would seed its random streams again). The
+    command is sent as ever only where the game answered it with an error, or no run is there after `START_GRACE`
+    seconds."""
+    sent = bool(job.get("started"))
+    until = time.monotonic() + START_GRACE
     while True:
-        msg = link.recv()
+        if sent:
+            msg = link.wait(until - time.monotonic())
+            if msg is False:
+                link.log(f"no run {START_GRACE:.0f} s after the start command sent at the click: asked again")
+                sent = False
+                link.send("state")
+                continue
+        else:
+            msg = link.recv()
         if msg is None:
             return None
         if msg.get("in_game"):
             return msg
+        if sent:
+            if "error" not in msg:
+                continue
+            link.log(f"the start command sent at the click was refused ({msg['error']}): sent again")
+            sent = False
         if "start" in msg.get("available_commands", []):
             link.send(start_command(character, job["ascension"], job["seed"]))
         else:
@@ -3250,8 +3295,10 @@ def choose_random(policy: str, mask, rng) -> int:
 
 
 # `next_run`: how often the main menu is asked for its state, and how often the agent says it waits (the bridge mod
-# offers the advised run's panel while a packet is no older than 2.5 s: its `AdvisedRun.READY_NANOS`).
-MENU_POLL = 0.2
+# offers the advised run's panel while a packet is no older than 2.5 s: its `AdvisedRun.READY_NANOS`). The poll is the
+# time a click on the panel waits for the agent with the main menu standing (0.2 s until 2026-12-06, and each answer
+# read one poll late: up to 0.4 s before the 0.8 s the run's networks then took to load, `next_run`).
+MENU_POLL = 0.05
 MENU_BEAT = 0.5
 # The bridge mod's version with the main menu's panel (`AdvisedRun`, a local addition).
 MENU_MOD_VERSION = 24
@@ -3277,7 +3324,15 @@ def next_run(job: dict, link: Link, first: Path, rng=None) -> dict | None:
     screen. A click there (``selfsts_menu.requests`` in the menu's message) is the next run: the job again with a new
     seed and a folder of its own beside the first run's (named in ``first``'s ``session.ndjson`` for launch), the link's
     logs moved there. A run started any other way (Standard, a saved run continued) is not followed: the agent waits
-    for the main menu again. Returns the next run's job, or None when the game closed."""
+    for the main menu again. Returns the next run's job, or None when the game closed.
+
+    **The click starts the run** (the user, 2026-12-06: "it takes quite a while to start, (the game seems to freeze
+    during this time)"). The panel's click only counts, and the game shows its main menu again until CommunicationMod's
+    ``start`` arrives, which fades the menu out (about a second) and makes the dungeon. That command used to wait for
+    the next poll but one (0.2 s apart, each answer read a poll late) and then for the run's networks, shadow and
+    advisor (`run_shadow`: 0.8 s), over a second with nothing moving. It is now sent here, as soon as the click is
+    read, and the returned job says so (``started``: `start_run` sends none; the key is not written to ``job.json``,
+    and the loading goes on while the game fades)."""
     import random
 
     from . import seeds
@@ -3294,6 +3349,10 @@ def next_run(job: dict, link: Link, first: Path, rng=None) -> dict | None:
             msg = link.recv()
             if msg is None:
                 return None
+            # The answer is there by the game's next frame, so after the wait the newest message is it. (The oldest
+            # one waiting may be a message behind: the game also reports its main menu once unasked. Read before the
+            # wait, as until 2026-12-06, a click was seen a poll late.)
+            time.sleep(MENU_POLL)
             msg = link.drain(msg)
             now = time.monotonic()
             if sender is not None and now - beat >= MENU_BEAT:
@@ -3318,7 +3377,6 @@ def next_run(job: dict, link: Link, first: Path, rng=None) -> dict | None:
             n = int(menu.get("requests", 0))
             if n > seen and "start" in msg.get("available_commands", []):
                 break
-            time.sleep(MENU_POLL)
     finally:
         link.quiet = False
         if sender is not None:
@@ -3329,9 +3387,16 @@ def next_run(job: dict, link: Link, first: Path, rng=None) -> dict | None:
     while out.exists():  # (two runs within a second: tests)
         out = out.with_name(out.name + "x")
     out.mkdir(parents=True)
-    nxt = {**job, "seed": seed, "seed_long": seeds.get_long(seed), "out": str(out), "actions": [], "menu_requests": n}
+    nxt = {**{k: v for k, v in job.items() if k != "started"}, "seed": seed, "seed_long": seeds.get_long(seed),
+           "out": str(out), "actions": [], "menu_requests": n}
     (out / "job.json").write_text(json.dumps(nxt, indent=2) + "\n")
     link.retarget(out)
+    # The run starts now (the docstring): the command first, what the run needs loaded after it.
+    try:
+        link.send(start_command(job_character(nxt), nxt["ascension"], nxt["seed"]))
+        nxt["started"] = True
+    except Exception:  # noqa: BLE001 - `start_run` then sends it, once the run's shadow says the class
+        link.log("the start command could not be sent at the click: " + traceback.format_exc())
     link.log(f"agent: the next advised run: {nxt}")
     with open(first / "session.ndjson", "a") as f:
         f.write(str(out) + "\n")

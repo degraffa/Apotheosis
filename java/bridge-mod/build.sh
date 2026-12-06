@@ -48,6 +48,9 @@
 # - Advisor's version 26 (a local addition): a mark's `pip` in place of its `note`: the search's state as a small
 #   diamond inside the mark's own label (hollow while the search runs, full once the move is the search's, the label
 #   in another colour where the search's move is not the network's). No third label row any more.
+# - HudOverlay's version 27 (a local addition): a panel is its run's (the game's seed when its payload came), so the
+#   last run's win-probability panel does not stand greyed over the next run's first rooms; the main menu's advised
+#   panel drops it at the click.
 #   (The mod is built without parameter names: a patch takes `__instance`, the method's own arguments and `__result`
 #   alone, and reads a private field by reflection. ModTheSpire refuses a `___field` parameter here.)
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar

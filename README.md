@@ -31,9 +31,20 @@ uv run python setup_game.py  # finds your game and the three mods, and writes wh
 ```
 
 ## Keyboard Shortcuts
-- `L`: toggle the log panel
-- `C`: toggle the deck panel
+In the game window, during a run:
 - `P`: **pause the network's autoplay**, and take over. (This is most fun!) The network's choices are highlighted. Push `P` again to go back to network autoplay.
+- `H`: hide or show the suggestions (the marks on the cards, targets, map nodes and buttons) while you play
+- `T`: turn the search-backed suggestions on or off: the pick of the full search instead of the network's alone. A small diamond left of the mark's percentage is hollow while the search runs and full once it has answered; the label turns amber where the search picked another move than the network. (Needs the torch setup under [Search](#search).)
+- `O`: toggle the list of options ("You play": every option with the network's probability and the win rate if it is taken)
+- `C`: toggle the deck panel
+- `L`: toggle the log panel (what happened in the last rooms)
+- `K` or `F1`: show or close the list of these keys, each with what it does at the moment
+
+`H`, `T`, `O`, `K` and `F1` are this fork's. The win-probability panel (top left) has no key: it appears at a run's first map screen. `./play --no-panels` starts with the list of options, the deck panel and the log panel hidden (`O`, `C` and `L` show them).
+
+The game's own keys work as ever, and the advisor follows them: `M` the map, `D` the deck, `1` to `0` a card of the hand, `E` end turn.
+
+One button: with `./play --advise` the game stays open when a run ends, and the main menu's Play screen has a fourth panel beside Standard, Daily Climb and Custom, **Advised**: the next run with the suggestions, on a new seed.
 
 ## Other Options
 ```sh
@@ -79,7 +90,7 @@ Please file issues if you encounter bugs or setup problems. I will try to help, 
   probability, and alternatives it rates at 10% or more are marked fainter. Press P again to hand the run back.
   `./play --advise` starts with you playing.
 - **The keys** (`K`, or F1): a list of all of them in the game window, each with what it does as things stand (this
-  fork's addition: the panels themselves name no key).
+  fork's addition: the panels themselves name no key). "Keyboard Shortcuts" above has them all.
 
 ## What you need
 
@@ -191,8 +202,10 @@ click of yours can end the run. To take over, press P.
 release). The victory or death screen, the score and the main menu are the game's own; the table is printed as soon as
 the run is over. At the main menu, Play then shows a fourth panel beside Standard, Daily Climb and Custom: **Advised**,
 the next run with the network's suggestions (the same character and ascension, a new seed; its records in a folder of
-its own, listed in the first run's `session.ndjson`). A run started any other way is the game's alone: it is not
-followed. Close the game to end the session.
+its own, listed in the first run's `session.ndjson`). The run starts with the click, as Embark does (the menu fades
+out at once; the agent loads what the run needs meanwhile), and the win-probability panel is each run's own: the last
+run's is gone when the next begins, and the new one appears at its first map screen. A run started any other way is
+the game's alone: it is not followed. Close the game to end the session.
 
 Two more options of this fork's `--advise`: `--match-refresh` draws at the display's refresh rate instead of 60 frames
 a second (smooth on a 120 or 144 Hz display), and the key `T` in the game turns **search-backed suggestions** on and
