@@ -42,6 +42,9 @@
 # - AdvisedRun (version 24, a local addition): with an agent waiting at the main menu (launch --stay: the game is no
 #   longer closed at a run's end) the Play screen has a fourth panel, the advised run; a click is counted in
 #   `selfsts_menu.requests` of CommunicationMod's message of the main menu, and the agent starts the next run.
+# - RewardCancel (version 25, a local addition): CommunicationMod's cancel command on a reward screen that shows the
+#   game's cancel button and no Proceed (a relic's: Orrery, Cauldron, Tiny House). Without it the network could not
+#   leave such a screen ("the game refused 'return'").
 #   (The mod is built without parameter names: a patch takes `__instance`, the method's own arguments and `__result`
 #   alone, and reads a private field by reflection. ModTheSpire refuses a `___field` parameter here.)
 # - The launcher (2026-12-02): `selfsts.launch.Launch` (src/selfsts/launch), in a jar of its own, SelfStsLaunch.jar

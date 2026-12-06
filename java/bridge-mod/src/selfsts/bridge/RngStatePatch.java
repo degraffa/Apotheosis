@@ -93,9 +93,11 @@ public class RngStatePatch {
    * 2026-12-05); 24 the advised run as a panel of the main menu's Play screen while the agent waits there, its
    * clicks counted in {@code selfsts_menu} of the main menu's message ({@link AdvisedRun}); the hints' key says
    * nothing any more, and a payload that came while the hints were hidden is shown when they are shown again
-   * ({@link Advisor}; local additions, 2026-12-05).
+   * ({@link Advisor}; local additions, 2026-12-05); 25 CommunicationMod's cancel command on a reward screen that
+   * shows the game's cancel button (Orrery's, Cauldron's, Tiny House's: {@link RewardCancel}; a local addition,
+   * 2026-12-05).
    */
-  public static final int VERSION = 24;
+  public static final int VERSION = 25;
 
   public static java.util.HashMap<String, Object> Postfix(java.util.HashMap<String, Object> __result) {
     LinkedHashMap<String, Object> rng = new LinkedHashMap<>();

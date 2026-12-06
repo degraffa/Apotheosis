@@ -261,6 +261,11 @@ event only after 800 seconds of play, and our simulator has no clock, so the mod
 Everything else the mod does is reading state, drawing panels, and making CommunicationMod's targeted commands face
 the player toward the target in the Shield and Spear fight, as the game's own clicks do.
 
+This fork's mod also gives CommunicationMod the Close button of a reward screen a relic opens (Orrery's cards,
+Cauldron's potions, Tiny House's rewards: the screen has no Proceed, and CommunicationMod alone knows no way off it,
+so a run the network played stopped there with "the game refused 'return'"), adds the Advised panel to the Play screen
+while an agent waits at the main menu, and puts a card you put back at a hand selection where it was picked from.
+
 ## Troubleshooting
 
 - **"older than V2.2" or "its version cannot be read"**: `./play` plays V2.2 and newer. `./play --no-check-jar` plays

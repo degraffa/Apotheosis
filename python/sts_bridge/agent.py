@@ -1795,6 +1795,24 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 msg = msg if unseen else after_human
             else:
                 unseen = False
+                if cmd == "return" and kind == "COMBAT_REWARD" and mod.get("version", 1) >= REWARD_CANCEL_MOD_VERSION:
+                    # A reward screen with the game's cancel button and no Proceed (a relic's: Orrery's cards bought
+                    # in a shop, Cauldron's potions, Tiny House's rewards). CommunicationMod knows no cancel there;
+                    # the bridge mod adds it from version 25 on (RewardCancel.java; a local addition, 2026-12-05: the
+                    # network's run on seed 5T stopped at Orrery, "the game refused 'return'"), listed while the
+                    # game shows the button: waited for a moment, the screen may still be opening.
+                    for _ in range(CANCEL_WAITS):
+                        cmds = set(msg.get("available_commands") or [])
+                        if cmds & CANCEL_COMMANDS or "wait" not in cmds:
+                            break
+                        link.send(f"wait {POLL_FRAMES}")
+                        nxt = link.recv()
+                        if nxt is None:
+                            return report("the game closed stdin", input=x, command=cmd)
+                        if "error" in nxt or "game_state" not in nxt:
+                            break
+                        msg = nxt
+                    shown = msg.get("game_state")
                 link.send(cmd)
                 msg = link.recv()
                 if msg is None:
@@ -3237,6 +3255,11 @@ MENU_POLL = 0.2
 MENU_BEAT = 0.5
 # The bridge mod's version with the main menu's panel (`AdvisedRun`, a local addition).
 MENU_MOD_VERSION = 24
+# CommunicationMod's names for a screen's cancel button; the bridge mod's version that gives a reward screen's to
+# CommunicationMod (RewardCancel.java), and how many polls it is waited for.
+CANCEL_COMMANDS = frozenset(("return", "skip", "leave", "cancel"))
+REWARD_CANCEL_MOD_VERSION = 25
+CANCEL_WAITS = 30
 
 
 def menu_text(job: dict) -> dict:
