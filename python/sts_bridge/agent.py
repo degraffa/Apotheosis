@@ -742,15 +742,16 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
     agent's. A state no input explains is waited on (the human may be looking at the map or the deck); one that a
     move outside the env's rules explains, or that stays unexplained, is said on the panel (the agent has lost
     track: it follows no further, and reports when the run ends in the game)."""
-    from .advisor import (ADVISOR_MOD_VERSION, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS, POLL_FRAMES, THOUGHT,
-                          WIN_MOD_VERSION, WINIF_MOD_VERSION, Ahead, Selection, autoplay, ended_turns,
-                          extra_diffs, forced_run, hinted, hinted_pair, idle, moves, pct, played_run, same_state, two_steps,
-                          search_asked, used_since, used_targets, used_turns, with_autos)
+    from .advisor import (ADVISOR_MOD_VERSION, CARD_FRAMES, DECK_MOD_VERSION, HAND_WAITS, LOG_MOD_VERSION, LOST_POLLS,
+                          POLL_FRAMES, THOUGHT, WIN_MOD_VERSION, WINIF_MOD_VERSION, Ahead, Selection, autoplay, card_due,
+                          ended_turns, extra_diffs, forced_run, frame_of, hinted, hinted_pair, idle, moves, pct, played_run,
+                          same_state, two_steps, search_asked, used_since, used_targets, used_turns, with_autos)
     from .recent import Recent
     from .compare import card_costs, compare
     # The pause loop's polls are a tenth of a second whatever the game's frame cap (`launch --match-refresh`: 120
     # frames a second on such a display): `LOST_POLLS` and the other counts of polls are then the same seconds.
     POLL_FRAMES = max(2, round(POLL_FRAMES * job.get("fps", 60) / 60))
+    CARD_FRAMES = max(3, round(CARD_FRAMES * job.get("fps", 60) / 60))
     from .translate import Translator, Unsupported
 
     msg = start_run(job, link, sh.character)
@@ -1409,6 +1410,9 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
         else:
             adv.mode(False)
         strange, lost, first, searched = 0, None, None, None
+        # A move held back because another move's card may still be on its way to the deck (`advisor.card_due`): the
+        # game's frame count at the first message it explained (-1 without the mod's count), None while none is held.
+        held = None
 
         def went_back(m: dict) -> dict | None:
             """The moment of ``rooms`` that message ``m`` shows again, or None: the real game's map, opened from a room
@@ -1554,6 +1558,7 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
             # What the message says of the click itself narrows the moves (which of several identical cards); when it
             # leaves none, every move is tried on the state alone.
             before = gs  # (None until a message was this decision's: no hand to read a play against)
+            due = False  # a move would explain the message once its card is in the game's deck (`advisor.card_due`)
             for a, x, masked, override in [] if sel is not None and (ended or sel.picked) else \
                     [m for m in open_moves if hinted(m[1], nxt, before)] or open_moves:
                 ep = sh.replica.copy()
@@ -1566,7 +1571,21 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     found.append((a, masked, x, nxt, override))
                 elif rng_only(d, HAZARD_STREAMS.get(copy.deepcopy(tracker).check(kind, eng, x), frozenset())):
                     drifted.append((a, masked, x, nxt, override))  # (a frame-time hazard's stream alone: resynced below)
+                elif card_due(ep, nxt, d):
+                    due = True
             found = found or (drifted if len(drifted) == 1 else [])
+            if found and due:
+                # The message is one move's state, and another's but for a card the game's deck does not hold yet: the
+                # card screen closed a few frames before the card taken there is in the deck, so this may be the pick
+                # reported early and not the skip it looks like. Held until a message `CARD_FRAMES` frames on says the
+                # same (the next poll's; any later message where the mod counts no frames).
+                at = frame_of(nxt)
+                if held is None:
+                    held = at if at is not None else -1
+                    continue
+                if at is not None and 0 <= held and 0 <= at - held < CARD_FRAMES:
+                    continue
+            held = None
             was = None if found else went_back(nxt)
             if was is not None:
                 return Back(nxt, was)

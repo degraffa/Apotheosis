@@ -82,6 +82,9 @@ PIP_MOD_VERSION = 26
 PIP_WAIT, PIP_DONE, PIP_MOVED = "wait", "done", "moved"
 LOST_POLLS = 30  # idle polls of a state no move explains before the agent says it has lost track (about 3 s)
 HAND_WAITS = 3  # polls a human's last input settles for before the pause loop takes the difference (`agent._play`)
+# Frames at 60 a second (0.05 s) a move is held for while another move's card may still be on its way to the deck
+# (`card_due`): less than a poll, so the next poll's message settles it.
+CARD_FRAMES = 3
 THOUGHT = 0.3  # seconds of the agent's own choice past which it asks whether the key was pressed meanwhile
 KEEPALIVE = 1.0
 STYLE = {"color": "5cff7a", "alt": "5cff7a", "glow": 1.0, "alt_glow": 0.45, "pulse": 1.6, "labels": True,
@@ -333,6 +336,32 @@ def extra_diffs(eng: dict, msg: dict) -> list[str]:
     if node is not None and ours is not None and list(node) != list(ours):
         out.append(f"map node: engine {list(ours)} != game {list(node)}")
     return out
+
+
+def card_due(ep, msg: dict, diffs: list[str]) -> bool:
+    """Whether the game's message ``msg`` is engine episode ``ep``'s state but for cards at the end of the deck that
+    the game's deck does not hold yet (``diffs``: what the comparator found between them). A card taken at a card
+    screen reaches the game's deck a few frames after the screen has closed (the game's FastCardObtainEffect: 0.01 s
+    and the frames around it), and CommunicationMod reports the screen's closing at once: where leaving the cards and
+    taking one end at the same screen (Neow's cards: its Leave either way; behind a fight the row is gone or still
+    there), the state reported first is the skip's, the pick's a moment later (the user's run of 2026-12-06: a rare
+    colourless card taken at Neow was followed as Skip, and the agent had lost track before the first map)."""
+    if not diffs or not all(d.startswith("deck: ") for d in diffs):
+        return False
+    try:
+        eng = json.loads(ep.state_json())
+        cards = eng["cards"]
+        ours = [(cards[o]["id"], cards[o]["times_upgraded"]) for o in eng["player"]["master_deck"]]
+        theirs = [(c["id"], c["upgrades"]) for c in msg["game_state"]["deck"]]
+    except Exception:  # noqa: BLE001 - nothing told: the move that explains the message stands
+        return False
+    return len(theirs) < len(ours) and ours[:len(theirs)] == theirs
+
+
+def frame_of(msg: dict | None) -> int | None:
+    """The frames the game had drawn at message ``msg`` (the bridge mod's ``selfsts.frames.n``), None without one."""
+    n = ((((msg or {}).get("game_state") or {}).get("selfsts") or {}).get("frames") or {}).get("n")
+    return n if isinstance(n, int) and not isinstance(n, bool) else None
 
 
 def same_state(a: dict, b: dict) -> bool:
