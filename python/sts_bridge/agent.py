@@ -1527,8 +1527,10 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                 # picked, as `two_steps`' are (the same state comes again when a card put back is picked again).
                 sig = (json.dumps({k: v for k, v in nxt["game_state"].items() if k != "playtime"}, sort_keys=True),
                        tuple(sel.picked))
-                at = sel.follow(lambda ep: not unexplained(ep, nxt), 2 if sig != deep else 0)
+                fresh = sig != deep
+                at = sel.follow(lambda ep: not unexplained(ep, nxt), 2 if fresh else 0)
                 deep = sig
+                read = at is not None  # (the selection alone explains the state: it goes on, or it ended)
                 if at is not None and at[1] is None and at[0] and autoplay(nxt):
                     # The key, with cards picked: they are the human's moves, the rest the agent's. A reply still on
                     # its way would be read as the answer to autoplay's first command (as where the game stands at
@@ -1555,6 +1557,27 @@ def _play(job, link, sh, choose, taker, hud, out, steps, full, final_act, predic
                     taken = sel.moves(at[0], at[1] or None)
                     if taken is not None and taken[0]:
                         ended = (taken[0], taken[1])
+                elif fresh and not read:
+                    # Nothing the selection alone leads to: it ended, and the human clicked on while its card still
+                    # resolved (END TURN, the next cards: the game stood still only behind them). Searched for once
+                    # per state, as the clicks above; the cards the game used since are the bridge mod's to name.
+                    used = used_since(gs, nxt["game_state"]) if gs is not None else None
+                    until = time.monotonic() + 2.5
+
+                    def cards_behind(env, rep, made, used=used, until=until):
+                        if not used or time.monotonic() >= until:
+                            return None
+                        return played_run(sh, lambda ep: not unexplained(ep, nxt), used, gs, eng,
+                                          turns=used_turns(gs, nxt["game_state"]),
+                                          targets=used_targets(gs, nxt["game_state"]),
+                                          seconds=until - time.monotonic(), start=(env, rep, made))
+
+                    past = sel.beyond(lambda ep: not unexplained(ep, nxt), cards_behind)
+                    if past is not None:
+                        ended, through = past, True
+                        link.log(f"advisor: the selection's end and what was clicked behind it ({past[0][-1][1]!r} last) "
+                                 f"came as one state, at decision {len(sh.actions)} (floor {eng['run']['floor']}): "
+                                 "followed")
             # What the message says of the click itself narrows the moves (which of several identical cards); when it
             # leaves none, every move is tried on the state alone.
             before = gs  # (None until a message was this decision's: no hand to read a play against)

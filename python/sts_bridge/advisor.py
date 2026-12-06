@@ -520,7 +520,7 @@ def ended_turns(sh, explains, limit: int = 20) -> list[tuple[int, str, bool, boo
 
 def played_run(sh, explains, used: list[str] | None, before: dict | None, eng: dict | None = None, first=None,
                limit: int = 3000, seconds: float = 2.5, turns: list[int] | None = None,
-               targets: list[int] | None = None) \
+               targets: list[int] | None = None, start: tuple | None = None) \
         -> tuple[list[tuple[int, str, bool, bool]], int] | None:
     """Several cards played before the game stood still once: each was clicked while the one before it resolved, so
     the first idle state the game reports is the one behind them all (the user's run of 2026-12-05, floor 27: five
@@ -549,6 +549,11 @@ def played_run(sh, explains, used: list[str] | None, before: dict | None, eng: d
     Besides the cards and those END TURNs the clicks may hold one that is no card and not END TURN between them (a
     potion drunk before the next card), and one that is no card behind them all (END TURN pressed while they
     resolved).
+
+    ``start`` (`Selection.beyond`: the cards came behind a hand selection's end, clicked while the selection's card
+    resolved): copies of the env and of the replica behind that end and the moves that lead there, which the search
+    starts from in place of the shadow's decision. The cards are named at the shadow's decision all the same
+    (``before`` is the game's state there), and the moves returned begin with the ones given.
 
     Returns the moves (`moves`' tuples) and how many of the env's own steps behind the last of them the game's state
     already holds (as `with_autos`), or None. ``limit`` engine steps and ``seconds`` bound the search: the pause loop
@@ -666,6 +671,9 @@ def played_run(sh, explains, used: list[str] | None, before: dict | None, eng: d
             return (env, rep, path, st, autos, over, extra, turn, fresh) if turn == to else None
 
         layer = [(sh.env, sh.replica, [], eng, [], False, False, root_turn, True)]
+        if start is not None:
+            layer = [(start[0], start[1], list(start[2]), None, [], False, False,
+                      turn_of(start[1]) if turns is not None else None, False)]
         for j, u in enumerate(used):
             onward, seen = [], set()
 
@@ -858,6 +866,102 @@ class Selection:
                         return (p1 + [self.place(p1, y)], None) if goes_on(y, e2) else (p1, y)
                 except Exception:  # noqa: BLE001
                     continue
+        return None
+
+    def beyond(self, explains, run=None) -> tuple[list[tuple[int, str, bool, bool]], int] | None:
+        """The selection ended and the human clicked on before the game stood still (the user's run of 2026-12-06,
+        floor 37: Warcry's card picked and confirmed, END TURN pressed while Warcry was exhausted and Dark Embrace
+        drew for it; the next still state was the next turn's, `follow` reads no further than the selection's end,
+        and the agent lost track; a local addition): the moves (`moves`' tuples: the picks, the input that ended the
+        selection where the env does not make it by itself, the clicks behind them) and how many of the env's own
+        steps behind the last of them the game's state already holds (as `with_autos`; ``explains(episode)``: a copy
+        of the replica is that state), or None. The env's own steps behind a move that is not the last (the confirm
+        of a selection of exactly so many cards) were the human's too: the caller takes them as made
+        (`agent._play`'s ``through``).
+
+        Tried behind each way the selection may have ended, the picks as they were and with one of them put back
+        before those with one more card picked (`follow`'s states): the env's own steps behind the end (a forced END
+        TURN); one more move (END TURN, a card, a potion) and the env's own steps behind it; and, where the game
+        used cards since, ``run(env, replica, moves)``: `played_run` from there (copies of the env and of the
+        replica behind the selection's end, the moves that lead there)."""
+        def over(rep) -> bool:
+            return rep.kind != "HAND_SELECT"
+
+        def ways(picked: list[int]):
+            """Each way the selection ends with ``picked``: `moves`' answer (the moves, the env's own steps behind
+            them not yet the replica's, the env's copy, the replica's)."""
+            got = self.moves(picked)
+            if got is None:
+                return
+            made, _, rest, env, rep = got
+            if rest or over(rep):
+                yield made, rest, env, rep
+                return
+            for x in rep.legal:
+                if x.startswith("pick hand "):
+                    continue  # (one more card: a list of its own)
+                got = self.moves(picked, x)
+                if got is not None and not got[1]:
+                    yield got[0], got[2], got[3], got[4]
+
+        def held(rep, autos) -> int:
+            ep = rep.copy()
+            for n, x in enumerate(autos, 1):
+                ep.act(x)
+                if explains(ep):
+                    return n
+            return 0
+
+        bases = [self.picked] + [self.picked[:j] + self.picked[j + 1:] for j in range(len(self.picked))]
+        if len(self.picked) > 1:
+            bases.append([])
+        more = []
+        for picked in bases:
+            try:
+                ep = self.sh.replica.copy()
+                for x in self.inputs(picked):
+                    ep.act(x)
+                more += [picked + [self.place(picked, x)] for x in ep.legal if x.startswith("pick hand ")]
+            except Exception:  # noqa: BLE001 - picks the copy refuses lead nowhere
+                continue
+        for group in (bases, more):
+            nodes = []
+            for picked in group:
+                try:
+                    for made, rest, env, rep in ways(picked):
+                        if not made:
+                            continue
+                        rep = rep.copy()
+                        for n, x in enumerate(rest, 1):
+                            rep.act(x)
+                            if over(rep) and explains(rep):
+                                return made, n
+                        if over(rep) and rep.kind != "TERMINAL":
+                            nodes.append((made, env, rep))
+                except Exception:  # noqa: BLE001 - a step a copy refuses explains nothing
+                    continue
+            for made, env, rep in nodes:
+                try:
+                    behind = _moves(env, env.observation()["mask"][0], rep.legal, lambda r=rep: json.loads(r.state_json()))
+                except Exception:  # noqa: BLE001
+                    continue
+                for mv in behind:
+                    try:
+                        c, r = env.copy(), rep.copy()
+                        c.step(mv[0], mv[2], mv[1] if mv[3] else None)
+                        r.act(mv[1])
+                        if explains(r):
+                            return made + [mv], 0
+                        n = held(r, c.inputs()[1:])
+                        if n:
+                            return made + [mv], n
+                    except Exception:  # noqa: BLE001
+                        continue
+            if run is not None:
+                for made, env, rep in nodes:
+                    got = run(env, rep, made)
+                    if got is not None:
+                        return got
         return None
 
     def moves(self, picked: list[int], last: str | None = None):
